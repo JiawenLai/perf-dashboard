@@ -1,0 +1,23 @@
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+data/
+docs/
+README.md
+AGENTS.md
+**/AGENTS.md
+
+# Backend local artifacts
+backend/.venv/
+backend/.pytest_cache/
+backend/.ruff_cache/
+backend/tests/
+**/__pycache__/
+**/*.pyc
+
+# Frontend local artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/

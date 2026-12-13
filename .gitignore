@@ -21,6 +21,9 @@ frontend/.vite/
 backend/.env
 frontend/.env
 
+# Local Docker MongoDB data
+data/
+
 # OS & Editors
 .DS_Store
 Thumbs.db
