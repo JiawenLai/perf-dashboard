@@ -142,6 +142,7 @@ export interface FilterFacetsResponse {
 export interface ExplorerFilterState {
   scope: DataScope
   baseline: 'all' | 'true' | 'false'
+  runIds: string[]
   versions: string[]
   accessPaths: string[]
   routerTypes: string[]
@@ -173,6 +174,47 @@ export interface ComparePreset {
 export interface SeriesListResponse {
   series: PerfSeries[]
   presets: ComparePreset[]
+}
+
+export interface RunSummary {
+  run_id: string
+  versions: string[]
+  primary_version: string | null
+  date_versions: string[]
+  primary_date_version: string | null
+  baseline: boolean
+  topologies: string[]
+  node_counts: number[]
+  testcase_ids: string[]
+  models: string[]
+  access_paths: string[]
+  router_types: string[]
+  token_ratios: string[]
+  concurrencies: number[]
+  record_count: number
+  series_count: number
+  slo_pass_count: number
+  slo_fail_count: number
+  best_p90_ttft: number | null
+  max_throughput: number | null
+  total_errors: number
+  run_started_at: string | null
+  series_keys: string[]
+}
+
+export interface RunListResponse {
+  runs: RunSummary[]
+  baseline_versions: string[]
+}
+
+export interface SetRunBaselineResponse {
+  run_id: string
+  baseline: boolean
+  version: string | null
+  topology: string
+  updated_count: number
+  replaced_run_ids: string[]
+  replaced_count: number
 }
 
 export interface MetricDelta {

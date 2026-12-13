@@ -39,6 +39,15 @@ async def test_live_api_endpoints() -> None:
         assert len(series_data["series"]) == 5
         assert len(series_data["presets"]) >= 3
 
+        runs_res = await client.get("/api/v1/runs")
+        assert runs_res.status_code == 200
+        runs_data = runs_res.json()
+        assert len(runs_data["runs"]) == 4
+        assert "v1.0.0" in runs_data["baseline_versions"]
+        single_v11 = next(r for r in runs_data["runs"] if r["run_id"] == "run-20261210-v1.1")
+        assert single_v11["series_count"] == 2
+        assert single_v11["record_count"] == 6
+
         preset = series_data["presets"][0]
         cmp_res = await client.post(
             "/api/v1/compare",

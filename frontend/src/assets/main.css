@@ -1,25 +1,25 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #f4f7fa;
+  --bg-canvas: #f2f4f8;
   --bg-surface: #ffffff;
-  --bg-subtle: #edf2f7;
-  --bg-muted: #e2e8f0;
-  --border-hairline: #dae2ec;
-  --border-strong: #b8c5d6;
+  --bg-subtle: #e7ecf3;
+  --bg-muted: #dbe2ec;
+  --border-hairline: #e4e9f2;
+  --border-strong: #cbd5e1;
   --ink-primary: #0f172a;
   --ink-secondary: #475569;
   --ink-muted: #64748b;
-  --accent-cobalt: #0e5cad;
-  --accent-cobalt-soft: #e8f1fb;
-  --accent-amber: #d97706;
+  --accent-cobalt: #1d4ed8;
+  --accent-cobalt-soft: #eaf1fe;
+  --accent-amber: #b45309;
   --accent-amber-soft: #fef3c7;
   --accent-teal: #0d9488;
   --accent-violet: #7c3aed;
-  --status-pass: #0f8a5f;
-  --status-pass-soft: #e6f6ef;
-  --status-fail: #c83232;
-  --status-fail-soft: #fdecec;
+  --status-pass: #059669;
+  --status-pass-soft: #ecfdf5;
+  --status-fail: #dc2626;
+  --status-fail-soft: #fef2f2;
   --font-display: 'Space Grotesk', 'IBM Plex Sans', 'Microsoft YaHei', sans-serif;
   --font-body: 'IBM Plex Sans', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -47,13 +47,23 @@
 .bench-panel {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-hairline);
+  border-radius: 16px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.035);
+}
+
+.verdict-banner {
+  background: linear-gradient(135deg, #ffffff 0%, #f5f9ff 100%);
+  border: 1px solid #dbe6f7;
+  border-radius: 16px;
+  box-shadow: 0 2px 10px rgba(29, 78, 216, 0.04);
+}
+
+.seg-track {
+  background-color: var(--bg-subtle);
   border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  padding: 3px;
 }
 
 .bench-grid-bg {
-  background-image:
-    linear-gradient(to right, rgba(14, 92, 173, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(14, 92, 173, 0.035) 1px, transparent 1px);
-  background-size: 24px 24px;
+  background-color: var(--bg-canvas);
 }

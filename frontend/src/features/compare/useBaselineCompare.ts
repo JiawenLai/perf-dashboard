@@ -1,8 +1,25 @@
 import { computed, shallowRef, watch } from 'vue'
 import { fetchSeriesList, runBaselineCompare } from '@/api/perfApi'
 import type { ComparePreset, CompareResponse, PerfSeries } from '@/types/perf'
+import { detectScenarioType } from '@/utils/scenario'
 
-export function useBaselineCompare(initialBaselineKey?: string) {
+export interface CompareInitOptions {
+  initialBaselineKey?: string
+  initialRunIds?: string[]
+}
+
+function sameScenario(a: PerfSeries, b: PerfSeries): boolean {
+  if (a.testcase_id === b.testcase_id) return true
+  return (
+    detectScenarioType(a.access_path, a.router_type) ===
+      detectScenarioType(b.access_path, b.router_type) &&
+    a.token_ratio === b.token_ratio
+  )
+}
+
+export function useBaselineCompare(options: CompareInitOptions = {}) {
+  const { initialBaselineKey, initialRunIds = [] } = options
+
   const allSeries = shallowRef<PerfSeries[]>([])
   const presets = shallowRef<ComparePreset[]>([])
   const baselineOnlyFilter = shallowRef(false)
@@ -20,6 +37,76 @@ export function useBaselineCompare(initialBaselineKey?: string) {
     baselineOnlyFilter.value ? allSeries.value.filter((s) => s.baseline) : allSeries.value,
   )
 
+  function seriesByRun(list: PerfSeries[], runId: string): PerfSeries[] {
+    return list.filter((s) => (s.run_id || s.execution_id) === runId)
+  }
+
+  function applyInitialRuns(list: PerfSeries[], runIds: string[]): boolean {
+    const cleaned = Array.from(new Set(runIds.map((r) => r.trim()).filter(Boolean))).slice(0, 4)
+    if (cleaned.length === 0) return false
+
+    if (cleaned.length === 1) {
+      const targetRunSeries = seriesByRun(list, cleaned[0])
+      if (targetRunSeries.length === 0) return false
+
+      // If this single run is not a baseline, try pairing against a matching baseline run
+      const isBaselineRun = targetRunSeries.some((s) => s.baseline)
+      if (!isBaselineRun) {
+        for (const cand of targetRunSeries) {
+          const matchingBase = list.find(
+            (s) => s.baseline && (s.run_id || s.execution_id) !== cleaned[0] && sameScenario(s, cand),
+          )
+          if (matchingBase) {
+            baselineKey.value = matchingBase.series_key
+            targetKeys.value = [cand.series_key]
+            return true
+          }
+        }
+      }
+
+      // Otherwise use this run as baseline A and pick best matching other series as B
+      const base = targetRunSeries[0]
+      const alt =
+        list.find((s) => s.series_key !== base.series_key && sameScenario(s, base)) ??
+        list.find((s) => s.series_key !== base.series_key)
+      baselineKey.value = base.series_key
+      targetKeys.value = alt ? [alt.series_key] : []
+      return true
+    }
+
+    // 2 to 4 runs explicitly checked by user
+    const groups = cleaned.map((rid) => seriesByRun(list, rid)).filter((g) => g.length > 0)
+    if (groups.length < 2) return false
+
+    const firstGroup = groups[0]
+    const otherGroups = groups.slice(1)
+
+    // Pick a scenario in firstGroup that matches the most other runs
+    let bestBase = firstGroup[0]
+    let bestMatchCount = -1
+    for (const candidate of firstGroup) {
+      const matches = otherGroups.filter((g) => g.some((s) => sameScenario(s, candidate))).length
+      if (matches > bestMatchCount) {
+        bestMatchCount = matches
+        bestBase = candidate
+      }
+    }
+
+    const pickedTargets: string[] = []
+    for (const grp of otherGroups) {
+      const match =
+        grp.find((s) => s.series_key !== bestBase.series_key && sameScenario(s, bestBase)) ??
+        grp.find((s) => s.series_key !== bestBase.series_key)
+      if (match && !pickedTargets.includes(match.series_key)) {
+        pickedTargets.push(match.series_key)
+      }
+    }
+
+    baselineKey.value = bestBase.series_key
+    targetKeys.value = pickedTargets.slice(0, 3)
+    return pickedTargets.length > 0
+  }
+
   async function loadSeries() {
     loadingSeries.value = true
     error.value = null
@@ -28,6 +115,10 @@ export function useBaselineCompare(initialBaselineKey?: string) {
       allSeries.value = res.series
       presets.value = res.presets
 
+      if (initialRunIds.length > 0 && applyInitialRuns(res.series, initialRunIds)) {
+        return
+      }
+
       if (initialBaselineKey && res.series.some((s) => s.series_key === initialBaselineKey)) {
         baselineKey.value = initialBaselineKey
         const matchedPreset = res.presets.find((p) => p.baseline_key === initialBaselineKey)
@@ -35,7 +126,13 @@ export function useBaselineCompare(initialBaselineKey?: string) {
           targetKeys.value = [...matchedPreset.target_keys]
           activePresetId.value = matchedPreset.id
         } else {
-          const fallback = res.series.find((s) => s.series_key !== initialBaselineKey)
+          const baseObj = res.series.find((s) => s.series_key === initialBaselineKey)
+          const sameTc = baseObj
+            ? res.series.find(
+                (s) => s.series_key !== initialBaselineKey && sameScenario(s, baseObj),
+              )
+            : undefined
+          const fallback = sameTc ?? res.series.find((s) => s.series_key !== initialBaselineKey)
           targetKeys.value = fallback ? [fallback.series_key] : []
         }
       } else if (res.presets.length > 0) {
@@ -70,16 +167,33 @@ export function useBaselineCompare(initialBaselineKey?: string) {
     }
   }
 
-  function toggleTarget(key: string) {
-    if (key === baselineKey.value) return
+  function setTargetAt(index: number, key: string) {
+    if (!key || key === baselineKey.value) return
     activePresetId.value = null
-    if (targetKeys.value.includes(key)) {
-      if (targetKeys.value.length > 1) {
-        targetKeys.value = targetKeys.value.filter((k) => k !== key)
-      }
-    } else if (targetKeys.value.length < 3) {
-      targetKeys.value = [...targetKeys.value, key]
+    const next = [...targetKeys.value]
+    if (next.some((k, i) => i !== index && k === key)) return
+    next[index] = key
+    targetKeys.value = next
+  }
+
+  function addTargetSlot() {
+    if (targetKeys.value.length >= 3) return
+    const used = new Set([baselineKey.value, ...targetKeys.value])
+    const baseObj = allSeries.value.find((s) => s.series_key === baselineKey.value)
+    const candidate =
+      (baseObj
+        ? visibleSeries.value.find((s) => !used.has(s.series_key) && sameScenario(s, baseObj))
+        : undefined) ?? visibleSeries.value.find((s) => !used.has(s.series_key))
+    if (candidate) {
+      activePresetId.value = null
+      targetKeys.value = [...targetKeys.value, candidate.series_key]
     }
+  }
+
+  function removeTargetAt(index: number) {
+    if (targetKeys.value.length <= 1) return
+    activePresetId.value = null
+    targetKeys.value = targetKeys.value.filter((_, i) => i !== index)
   }
 
   function swapBaselineAndFirstTarget() {
@@ -136,7 +250,9 @@ export function useBaselineCompare(initialBaselineKey?: string) {
     error,
     applyPreset,
     setBaseline,
-    toggleTarget,
+    setTargetAt,
+    addTargetSlot,
+    removeTargetAt,
     swapBaselineAndFirstTarget,
   }
 }

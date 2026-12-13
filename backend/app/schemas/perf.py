@@ -160,6 +160,52 @@ class SeriesListResponse(BaseModel):
     presets: list[ComparePreset]
 
 
+class RunSummary(BaseModel):
+    run_id: str
+    versions: list[str] = Field(default_factory=list)
+    primary_version: str | None = None
+    date_versions: list[str] = Field(default_factory=list)
+    primary_date_version: str | None = None
+    baseline: bool = False
+    topologies: list[str] = Field(default_factory=list)
+    node_counts: list[int] = Field(default_factory=list)
+    testcase_ids: list[str] = Field(default_factory=list)
+    models: list[str] = Field(default_factory=list)
+    access_paths: list[str] = Field(default_factory=list)
+    router_types: list[str] = Field(default_factory=list)
+    token_ratios: list[str] = Field(default_factory=list)
+    concurrencies: list[int] = Field(default_factory=list)
+    record_count: int = 0
+    series_count: int = 0
+    slo_pass_count: int = 0
+    slo_fail_count: int = 0
+    best_p90_ttft: float | None = None
+    max_throughput: float | None = None
+    total_errors: int = 0
+    run_started_at: datetime | None = None
+    series_keys: list[str] = Field(default_factory=list)
+
+
+class RunListResponse(BaseModel):
+    runs: list[RunSummary]
+    baseline_versions: list[str] = Field(default_factory=list)
+
+
+class SetRunBaselineRequest(BaseModel):
+    baseline: bool
+    replace_existing: bool = True
+
+
+class SetRunBaselineResponse(BaseModel):
+    run_id: str
+    baseline: bool
+    version: str | None = None
+    topology: str
+    updated_count: int
+    replaced_run_ids: list[str] = Field(default_factory=list)
+    replaced_count: int = 0
+
+
 class CompareRequest(BaseModel):
     baseline_key: str = Field(..., min_length=1)
     target_keys: list[str] = Field(..., min_length=1, max_length=3)

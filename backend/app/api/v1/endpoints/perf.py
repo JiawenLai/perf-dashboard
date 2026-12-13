@@ -11,12 +11,16 @@ from app.schemas.perf import (
     DataScope,
     FilterFacetsResponse,
     RecordsResponse,
+    RunListResponse,
     SeriesListResponse,
+    SetRunBaselineRequest,
+    SetRunBaselineResponse,
 )
 from app.services.perf_service import (
     build_compare_presets,
     build_facets_response,
     build_records_response,
+    build_run_summaries,
     build_series_list,
     compare_series,
     normalize_record,
@@ -102,6 +106,68 @@ async def query_records(
         raw_docs,
         slo_status=slo_status,
         has_errors=has_errors,
+    )
+
+
+@router.get("/runs", response_model=RunListResponse)
+async def list_runs(
+    repo: RepoDep,
+    baseline_only: Annotated[bool, Query()] = False,
+) -> RunListResponse:
+    raw_docs = await repo.find_all_docs()
+    records = [normalize_record(d) for d in raw_docs]
+    if baseline_only:
+        records = [r for r in records if r.baseline]
+    return build_run_summaries(records)
+
+
+@router.patch("/runs/{run_id}/baseline", response_model=SetRunBaselineResponse)
+async def set_run_baseline(
+    run_id: str,
+    payload: SetRunBaselineRequest,
+    repo: RepoDep,
+) -> SetRunBaselineResponse:
+    raw_docs = await repo.find_docs_by_run_id(run_id)
+    if not raw_docs:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+
+    records = [normalize_record(d) for d in raw_docs]
+    is_single = all(r.node_count == 1 for r in records)
+    topology = "single" if is_single else "cluster"
+
+    existing_versions = sorted({r.version for r in records if r.version})
+    current_version = existing_versions[-1] if existing_versions else None
+
+    if payload.baseline and not current_version:
+        raise HTTPException(
+            status_code=422,
+            detail="该轮次缺少 version 字段，无法标注为版本基线。",
+        )
+
+    replaced_run_ids: list[str] = []
+    replaced_count = 0
+    if payload.baseline and payload.replace_existing and current_version:
+        replaced_run_ids, replaced_count = (
+            await repo.replace_existing_baseline_for_version_topology(
+                version=current_version,
+                is_single=is_single,
+                exclude_run_id=run_id,
+            )
+        )
+
+    updated_count = await repo.update_run_baseline(
+        run_id=run_id,
+        baseline=payload.baseline,
+    )
+
+    return SetRunBaselineResponse(
+        run_id=run_id,
+        baseline=payload.baseline,
+        version=current_version,
+        topology=topology,
+        updated_count=updated_count,
+        replaced_run_ids=replaced_run_ids,
+        replaced_count=replaced_count,
     )
 
 

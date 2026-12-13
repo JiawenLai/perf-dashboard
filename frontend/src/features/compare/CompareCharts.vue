@@ -4,6 +4,7 @@ import type { EChartsOption } from 'echarts'
 import EChartCanvas from '@/components/EChartCanvas.vue'
 import type { CompareResponse, PerfRecord } from '@/types/perf'
 import { SERIES_PALETTE } from '@/utils/format'
+import { formatSeriesDisplayName } from '@/utils/scenario'
 
 const { data } = defineProps<{
   data: CompareResponse
@@ -80,7 +81,7 @@ const ttftOption = computed<EChartsOption>(() => {
       const byConc = new Map(s.points.map((p) => [p.concurrency, p]))
       const color = SERIES_PALETTE[idx % SERIES_PALETTE.length]
       return {
-        name: idx === 0 ? `基准A: ${s.short_label}` : `对比${String.fromCharCode(65 + idx)}: ${s.short_label}`,
+        name: idx === 0 ? `基准A: ${formatSeriesDisplayName(s)}` : `对比${String.fromCharCode(65 + idx)}: ${formatSeriesDisplayName(s)}`,
         type: 'line' as const,
         connectNulls: true,
         symbol: idx === 0 ? 'circle' : 'diamond',
@@ -138,7 +139,7 @@ const throughputOption = computed<EChartsOption>(() => {
       const byConc = new Map(s.points.map((p) => [p.concurrency, p]))
       const color = SERIES_PALETTE[idx % SERIES_PALETTE.length]
       return {
-        name: idx === 0 ? `基准A: ${s.short_label}` : `对比${String.fromCharCode(65 + idx)}: ${s.short_label}`,
+        name: idx === 0 ? `基准A: ${formatSeriesDisplayName(s)}` : `对比${String.fromCharCode(65 + idx)}: ${formatSeriesDisplayName(s)}`,
         type: 'bar' as const,
         barMaxWidth: 26,
         itemStyle: { color, borderRadius: [3, 3, 0, 0] },
@@ -179,7 +180,7 @@ const auxOption = computed<EChartsOption>(() => {
       const byConc = new Map(s.points.map((p) => [p.concurrency, p]))
       const color = SERIES_PALETTE[idx % SERIES_PALETTE.length]
       return {
-        name: idx === 0 ? `基准A: ${s.short_label}` : `对比${String.fromCharCode(65 + idx)}: ${s.short_label}`,
+        name: idx === 0 ? `基准A: ${formatSeriesDisplayName(s)}` : `对比${String.fromCharCode(65 + idx)}: ${formatSeriesDisplayName(s)}`,
         type: 'line' as const,
         connectNulls: true,
         symbol: idx === 0 ? 'circle' : 'rect',

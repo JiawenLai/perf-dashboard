@@ -5,7 +5,9 @@ import type {
   FilterFacetsResponse,
   HealthResponse,
   RecordsResponse,
+  RunListResponse,
   SeriesListResponse,
+  SetRunBaselineResponse,
 } from '@/types/perf'
 
 const API_BASE = '/api/v1'
@@ -50,6 +52,7 @@ export function fetchRecords(
   if (filters.sloStatus !== 'all') params.set('slo_status', filters.sloStatus)
   if (filters.hasErrors !== 'all') params.set('has_errors', filters.hasErrors)
 
+  for (const v of filters.runIds) params.append('run_id', v)
   for (const v of filters.versions) params.append('version', v)
   for (const v of filters.accessPaths) params.append('access_path', v)
   for (const v of filters.routerTypes) params.append('router_type', v)
@@ -71,6 +74,30 @@ export function fetchRecords(
   if (filters.keyword.trim()) params.set('q', filters.keyword.trim())
 
   return requestJson<RecordsResponse>(`${API_BASE}/records?${params.toString()}`, { signal })
+}
+
+export function fetchRuns(
+  baselineOnly = false,
+  signal?: AbortSignal,
+): Promise<RunListResponse> {
+  const params = new URLSearchParams()
+  if (baselineOnly) params.set('baseline_only', 'true')
+  const qs = params.toString()
+  return requestJson<RunListResponse>(`${API_BASE}/runs${qs ? `?${qs}` : ''}`, { signal })
+}
+
+export function setRunBaseline(
+  runId: string,
+  payload: { baseline: boolean; replace_existing?: boolean },
+): Promise<SetRunBaselineResponse> {
+  return requestJson<SetRunBaselineResponse>(
+    `${API_BASE}/runs/${encodeURIComponent(runId)}/baseline`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  )
 }
 
 export function fetchSeriesList(signal?: AbortSignal): Promise<SeriesListResponse> {

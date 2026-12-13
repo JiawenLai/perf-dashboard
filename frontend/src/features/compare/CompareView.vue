@@ -8,6 +8,10 @@ import { useBaselineCompare } from './useBaselineCompare'
 
 const route = useRoute()
 const initialBaseline = typeof route.query.baseline === 'string' ? route.query.baseline : undefined
+const initialRunIds =
+  typeof route.query.runs === 'string'
+    ? route.query.runs.split(',').filter(Boolean)
+    : []
 
 const {
   visibleSeries,
@@ -22,9 +26,11 @@ const {
   error,
   applyPreset,
   setBaseline,
-  toggleTarget,
+  setTargetAt,
+  addTargetSlot,
+  removeTargetAt,
   swapBaselineAndFirstTarget,
-} = useBaselineCompare(initialBaseline)
+} = useBaselineCompare({ initialBaselineKey: initialBaseline, initialRunIds })
 </script>
 
 <template>
@@ -38,7 +44,9 @@ const {
       :baseline-only="baselineOnlyFilter"
       @apply-preset="applyPreset"
       @update:baseline-key="setBaseline"
-      @toggle-target="toggleTarget"
+      @set-target-at="setTargetAt"
+      @add-target="addTargetSlot"
+      @remove-target-at="removeTargetAt"
       @swap="swapBaselineAndFirstTarget"
       @update:baseline-only="(v) => (baselineOnlyFilter = v)"
     />
@@ -46,7 +54,7 @@ const {
     <div
       v-if="error"
       role="alert"
-      class="rounded-lg border border-[var(--status-fail)] bg-[var(--status-fail-soft)] px-4 py-3 text-xs text-[var(--status-fail)]"
+      class="rounded-xl border border-[var(--status-fail)] bg-[var(--status-fail-soft)] px-4 py-3 text-xs text-[var(--status-fail)]"
     >
       对比计算失败：{{ error }}
     </div>
@@ -55,16 +63,17 @@ const {
       v-if="loadingSeries || (loadingCompare && !comparison)"
       class="bench-panel flex h-48 items-center justify-center text-xs text-[var(--ink-muted)]"
     >
-      正在加载压测序列并计算基线差异…
+      正在加载测试轮次并计算差异…
     </div>
 
     <template v-else-if="comparison">
       <CompareSummaryCards
         :baseline="comparison.baseline"
+        :targets="comparison.targets"
         :summaries="comparison.summaries"
       />
-      <CompareCharts :data="comparison" />
       <CompareDiffTable :data="comparison" />
+      <CompareCharts :data="comparison" />
     </template>
   </div>
 </template>

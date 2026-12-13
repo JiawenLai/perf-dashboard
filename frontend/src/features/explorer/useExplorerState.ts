@@ -1,11 +1,13 @@
 import { computed, reactive, shallowRef, watch } from 'vue'
-import { fetchFilterFacets, fetchRecords } from '@/api/perfApi'
+import { fetchFilterFacets, fetchRecords, fetchRuns } from '@/api/perfApi'
 import type {
   DataScope,
   ExplorerFilterState,
   FilterFacetsResponse,
   RecordsResponse,
+  RunSummary,
 } from '@/types/perf'
+import type { ScenarioType } from '@/utils/scenario'
 
 export interface ActiveFilterPill {
   key: string
@@ -17,6 +19,7 @@ export function createDefaultFilters(): ExplorerFilterState {
   return {
     scope: 'all',
     baseline: 'all',
+    runIds: [],
     versions: [],
     accessPaths: [],
     routerTypes: [],
@@ -38,12 +41,102 @@ export function createDefaultFilters(): ExplorerFilterState {
   }
 }
 
-export function useExplorerState() {
+export function useExplorerState(initialRunId?: string) {
   const filters = reactive<ExplorerFilterState>(createDefaultFilters())
+  const runs = shallowRef<RunSummary[]>([])
+  const selectedRunId = shallowRef<string>(initialRunId ?? '')
+  const runsLoaded = shallowRef(false)
+  const loadingRuns = shallowRef(false)
+  const refreshTick = shallowRef(0)
+
   const facets = shallowRef<FilterFacetsResponse | null>(null)
   const response = shallowRef<RecordsResponse | null>(null)
   const loading = shallowRef(false)
   const error = shallowRef<string | null>(null)
+
+  const selectedRun = computed<RunSummary | null>(
+    () => runs.value.find((r) => r.run_id === selectedRunId.value) ?? null,
+  )
+
+  const activeScenarioType = computed<Exclude<ScenarioType, 'other'> | null>(() => {
+    if (
+      filters.accessPaths.length === 1 &&
+      filters.accessPaths[0] === 'direct' &&
+      filters.routerTypes.length === 0
+    ) {
+      return 'direct'
+    }
+    if (
+      filters.routerTypes.length === 1 &&
+      filters.routerTypes[0] === 'aggregate' &&
+      filters.accessPaths.length === 0
+    ) {
+      return 'aggregate'
+    }
+    if (
+      filters.routerTypes.length === 1 &&
+      filters.routerTypes[0] === 'semantic' &&
+      filters.accessPaths.length === 0
+    ) {
+      return 'semantic'
+    }
+    return null
+  })
+
+  const activeTokenRatio = computed<string | null>(() =>
+    filters.tokenRatios.length === 1 ? filters.tokenRatios[0] : null,
+  )
+
+  async function loadRuns() {
+    loadingRuns.value = true
+    try {
+      const res = await fetchRuns(false)
+      runs.value = res.runs
+      if (initialRunId && res.runs.some((r) => r.run_id === initialRunId)) {
+        selectedRunId.value = initialRunId
+      } else if (res.runs.length > 0) {
+        selectedRunId.value = res.runs[0].run_id
+      }
+      filters.runIds = selectedRunId.value ? [selectedRunId.value] : []
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      loadingRuns.value = false
+      runsLoaded.value = true
+    }
+  }
+
+  async function refreshRuns() {
+    const res = await fetchRuns(false)
+    runs.value = res.runs
+    refreshTick.value += 1
+  }
+
+  function selectRun(runId: string) {
+    selectedRunId.value = runId
+    filters.runIds = runId ? [runId] : []
+    filters.accessPaths = []
+    filters.routerTypes = []
+    filters.tokenRatios = []
+    filters.testcaseIds = []
+  }
+
+  function selectScenarioTypeQuick(type: Exclude<ScenarioType, 'other'> | null) {
+    if (type === null) {
+      filters.accessPaths = []
+      filters.routerTypes = []
+    } else if (type === 'direct') {
+      filters.accessPaths = ['direct']
+      filters.routerTypes = []
+    } else {
+      filters.accessPaths = []
+      filters.routerTypes = [type]
+    }
+  }
+
+  function selectTokenRatioQuick(ratio: string | null) {
+    filters.tokenRatios = ratio ? [ratio] : []
+  }
 
   watch(
     () => filters.scope,
@@ -66,11 +159,14 @@ export function useExplorerState() {
     { immediate: true },
   )
 
-  const filterSignature = computed(() => JSON.stringify(filters))
+  const filterSignature = computed(() =>
+    runsLoaded.value ? `${refreshTick.value}:${JSON.stringify(filters)}` : '',
+  )
 
   watch(
     filterSignature,
-    (_sig, _prev, onCleanup) => {
+    (sig, _prev, onCleanup) => {
+      if (!sig) return
       const controller = new AbortController()
       let active = true
       const timer = window.setTimeout(async () => {
@@ -86,7 +182,7 @@ export function useExplorerState() {
         } finally {
           if (active) loading.value = false
         }
-      }, 120)
+      }, 80)
 
       onCleanup(() => {
         active = false
@@ -101,12 +197,10 @@ export function useExplorerState() {
     filters.scope = scope
   }
 
-  function resetFilters(keepScope = true) {
-    const currentScope = filters.scope
+  function resetAdvancedFilters() {
+    const keepRunIds = [...filters.runIds]
     Object.assign(filters, createDefaultFilters())
-    if (keepScope) {
-      filters.scope = currentScope
-    }
+    filters.runIds = keepRunIds
   }
 
   function toggleSort(column: string) {
@@ -118,13 +212,28 @@ export function useExplorerState() {
     }
   }
 
-  const activePills = computed<ActiveFilterPill[]>(() => {
+  const activeAdvancedPills = computed<ActiveFilterPill[]>(() => {
     const pills: ActiveFilterPill[] = []
+
+    if (filters.scope !== 'all') {
+      const scopeLabels: Record<DataScope, string> = {
+        all: '全部',
+        single: '单机实例',
+        cluster: '多节点集群',
+        single_baseline: '单机基线',
+        cluster_baseline: '集群基线',
+      }
+      pills.push({
+        key: 'scope',
+        label: `视图: ${scopeLabels[filters.scope]}`,
+        clear: () => (filters.scope = 'all'),
+      })
+    }
 
     if (filters.baseline === 'true') {
       pills.push({ key: 'baseline', label: '类型: 仅基线', clear: () => (filters.baseline = 'all') })
     } else if (filters.baseline === 'false') {
-      pills.push({ key: 'baseline', label: '类型: 仅非基线', clear: () => (filters.baseline = 'all') })
+      pills.push({ key: 'baseline', label: '类型: 仅临时测试', clear: () => (filters.baseline = 'all') })
     }
 
     if (filters.sloStatus !== 'all') {
@@ -138,7 +247,7 @@ export function useExplorerState() {
     if (filters.hasErrors !== 'all') {
       pills.push({
         key: 'errors',
-        label: `错误: ${filters.hasErrors === 'true' ? '有错误' : '零错误'}`,
+        label: `错误: ${filters.hasErrors === 'true' ? '含错误' : '零错误'}`,
         clear: () => (filters.hasErrors = 'all'),
       })
     }
@@ -156,7 +265,7 @@ export function useExplorerState() {
     pushArray('版本', filters.versions, (v) => (filters.versions = v))
     pushArray('接入', filters.accessPaths, (v) => (filters.accessPaths = v))
     pushArray('路由', filters.routerTypes, (v) => (filters.routerTypes = v))
-    pushArray('Token比', filters.tokenRatios, (v) => (filters.tokenRatios = v))
+    pushArray('输入输出', filters.tokenRatios, (v) => (filters.tokenRatios = v))
     pushArray('产品', filters.productTypes, (v) => (filters.productTypes = v))
     pushArray('模型', filters.models, (v) => (filters.models = v))
     pushArray('用例', filters.testcaseIds, (v) => (filters.testcaseIds = v))
@@ -165,7 +274,7 @@ export function useExplorerState() {
     for (const c of filters.concurrencies) {
       pills.push({
         key: `conc:${c}`,
-        label: `并发: ${c}`,
+        label: `并发: C=${c}`,
         clear: () => (filters.concurrencies = filters.concurrencies.filter((x) => x !== c)),
       })
     }
@@ -209,15 +318,27 @@ export function useExplorerState() {
     return pills
   })
 
+  loadRuns()
+
   return {
     filters,
+    runs,
+    selectedRunId,
+    selectedRun,
+    activeScenarioType,
+    activeTokenRatio,
+    loadingRuns,
     facets,
     response,
     loading,
     error,
-    activePills,
+    activeAdvancedPills,
+    selectRun,
+    refreshRuns,
+    selectScenarioTypeQuick,
+    selectTokenRatioQuick,
     setScope,
-    resetFilters,
+    resetAdvancedFilters,
     toggleSort,
   }
 }

@@ -1,23 +1,71 @@
 <script setup lang="ts">
+import { shallowRef } from 'vue'
+import { Check, Copy } from 'lucide-vue-next'
 import DeltaPill from '@/components/DeltaPill.vue'
 import SloBadge from '@/components/SloBadge.vue'
 import type { CompareResponse } from '@/types/perf'
-import { formatMsExact, formatPercent, formatThroughput, SERIES_PALETTE } from '@/utils/format'
+import { formatDeltaPct, formatMsExact, formatPercent, formatThroughput, SERIES_PALETTE } from '@/utils/format'
+import { formatSeriesDisplayName } from '@/utils/scenario'
 
 const { data } = defineProps<{
   data: CompareResponse
 }>()
+
+const copied = shallowRef(false)
+
+async function copyCompareMarkdown() {
+  const baseName = formatSeriesDisplayName(data.baseline)
+  const lines = [
+    `### 轮次对比汇报（基准 A：${baseName}）`,
+    '',
+    '| 并发 | 对比目标 | P90 TTFT (A → 目标 / Δ%) | 总吞吐 (A → 目标 / Δ%) | SLO 迁移 |',
+    '| :--- | :--- | :--- | :--- | :--- |',
+  ]
+  for (const row of data.diff_rows) {
+    for (const target of data.targets) {
+      const diff = row.diffs[target.series_key]
+      const tp = row.target_points[target.series_key]
+      const ttftDelta = diff ? ` (${formatDeltaPct(diff.p90_ttft.pct_delta)})` : ''
+      const thrDelta = diff ? ` (${formatDeltaPct(diff.throughput.pct_delta)})` : ''
+      const slo = diff ? diff.slo_transition : tp?.slo_passed ? 'PASS' : '—'
+      lines.push(
+        `| C=${row.concurrency} | ${formatSeriesDisplayName(target)} | ${formatMsExact(row.baseline_point?.p90_ttft)} → ${formatMsExact(tp?.p90_ttft)}${ttftDelta} | ${formatThroughput(row.baseline_point?.throughput)} → ${formatThroughput(tp?.throughput)}${thrDelta} | ${slo} |`,
+      )
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'))
+    copied.value = true
+    window.setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  } catch {
+    // clipboard unavailable
+  }
+}
 </script>
 
 <template>
   <section class="bench-panel overflow-hidden">
-    <div class="border-b border-[var(--border-hairline)] px-4 py-3">
-      <h3 class="font-display text-sm font-semibold text-[var(--ink-primary)]">
-        逐并发度 Diff 对比矩阵
-      </h3>
-      <p class="text-xs text-[var(--ink-muted)]">
-        绿色徽章表示相对基准组 A 优化（延迟降低/吞吐提升/错误减少），红色表示退化；非共有并发度自动标注单侧数据
-      </p>
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-5 py-3.5">
+      <div>
+        <h3 class="font-display text-sm font-bold text-[var(--ink-primary)]">
+          逐并发度差异对比表
+        </h3>
+        <p class="mt-0.5 text-xs text-[var(--ink-muted)]">
+          绿色徽章表示相对基准 A 优化（延迟降低 / 吞吐提升），红色表示退化
+        </p>
+      </div>
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+        title="复制 Markdown 对比表格到剪贴板，可直接粘贴发群"
+        @click="copyCompareMarkdown"
+      >
+        <Check v-if="copied" class="h-3.5 w-3.5 text-[var(--status-pass)]" />
+        <Copy v-else class="h-3.5 w-3.5" />
+        {{ copied ? '已复制' : '复制对比汇报' }}
+      </button>
     </div>
 
     <div class="overflow-x-auto">
@@ -56,7 +104,7 @@ const { data } = defineProps<{
                   class="mr-1.5 inline-block h-2 w-2 rounded-full"
                   :style="{ backgroundColor: SERIES_PALETTE[(tIdx + 1) % SERIES_PALETTE.length] }"
                 />
-                <span class="font-medium text-[var(--ink-primary)]">{{ target.short_label }}</span>
+                <span class="font-medium text-[var(--ink-primary)]">{{ formatSeriesDisplayName(target) }}</span>
               </td>
 
               <!-- P90 TTFT -->

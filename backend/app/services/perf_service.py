@@ -15,6 +15,8 @@ from app.schemas.perf import (
     RecordsResponse,
     RecordsSummary,
     ResourceMetrics,
+    RunListResponse,
+    RunSummary,
     SloConfig,
     TargetComparisonSummary,
     TargetConcurrencyDiff,
@@ -225,6 +227,76 @@ def build_series_list(records: list[PerfRecord]) -> list[PerfSeries]:
         )
     )
     return series_list
+
+
+def build_run_summaries(records: list[PerfRecord]) -> RunListResponse:
+    grouped: dict[str, list[PerfRecord]] = defaultdict(list)
+    for rec in records:
+        key = rec.run_id or rec.execution_id
+        grouped[key].append(rec)
+
+    runs: list[RunSummary] = []
+    baseline_versions_set: set[str] = set()
+
+    for run_id, recs in grouped.items():
+        series_in_run = build_series_list(recs)
+        versions = sorted({r.version for r in recs if r.version})
+        date_versions = sorted({r.date_version for r in recs if r.date_version}, reverse=True)
+        node_counts = sorted({r.node_count for r in recs})
+        topologies = sorted({r.topology for r in recs})
+        testcase_ids = sorted({r.testcase_id for r in recs})
+        models = sorted({r.model for r in recs if r.model})
+        access_paths = sorted({r.access_path for r in recs if r.access_path})
+        router_types = sorted({r.router_type for r in recs if r.router_type})
+        token_ratios = sorted({r.token_ratio for r in recs if r.token_ratio})
+        concurrencies = sorted({r.concurrency for r in recs})
+        is_baseline = any(r.baseline for r in recs)
+
+        for r in recs:
+            if r.baseline and r.version:
+                baseline_versions_set.add(r.version)
+
+        p90_vals = [r.p90_ttft for r in recs if r.p90_ttft is not None]
+        tp_vals = [r.throughput for r in recs if r.throughput is not None]
+        started_vals = [r.run_started_at for r in recs if isinstance(r.run_started_at, datetime)]
+
+        runs.append(
+            RunSummary(
+                run_id=run_id,
+                versions=versions,
+                primary_version=versions[-1] if versions else None,
+                date_versions=date_versions,
+                primary_date_version=date_versions[0] if date_versions else None,
+                baseline=is_baseline,
+                topologies=topologies,
+                node_counts=node_counts,
+                testcase_ids=testcase_ids,
+                models=models,
+                access_paths=access_paths,
+                router_types=router_types,
+                token_ratios=token_ratios,
+                concurrencies=concurrencies,
+                record_count=len(recs),
+                series_count=len(series_in_run),
+                slo_pass_count=sum(1 for r in recs if r.slo_passed is True),
+                slo_fail_count=sum(1 for r in recs if r.slo_passed is False),
+                best_p90_ttft=round(min(p90_vals), 2) if p90_vals else None,
+                max_throughput=round(max(tp_vals), 2) if tp_vals else None,
+                total_errors=sum(r.error_count for r in recs),
+                run_started_at=max(started_vals) if started_vals else None,
+                series_keys=[s.series_key for s in series_in_run],
+            )
+        )
+
+    runs.sort(
+        key=lambda r: (
+            -(r.run_started_at.timestamp() if isinstance(r.run_started_at, datetime) else 0.0),
+            r.primary_date_version or "",
+            r.run_id,
+        )
+    )
+    baseline_versions = sorted(baseline_versions_set, reverse=True)
+    return RunListResponse(runs=runs, baseline_versions=baseline_versions)
 
 
 def compute_summary(records: list[PerfRecord], series: list[PerfSeries]) -> RecordsSummary:

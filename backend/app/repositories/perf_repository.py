@@ -216,3 +216,55 @@ class PerfRepository:
         or_clauses = [{"execution_id": exec_id, "testcaseID": tc_id} for exec_id, tc_id in pairs]
         cursor = self._db["perf_latency"].find({"$or": or_clauses}).sort("concurrency", ASCENDING)
         return await cursor.to_list(length=2000)
+
+    @staticmethod
+    def _run_match_filter(run_id: str) -> dict[str, Any]:
+        return {
+            "$or": [
+                {"run_id": run_id},
+                {"run_id": None, "execution_id": run_id},
+                {"run_id": {"$exists": False}, "execution_id": run_id},
+            ]
+        }
+
+    async def find_docs_by_run_id(self, run_id: str) -> list[dict[str, Any]]:
+        cursor = self._db["perf_latency"].find(self._run_match_filter(run_id))
+        return await cursor.to_list(length=2000)
+
+    async def replace_existing_baseline_for_version_topology(
+        self,
+        *,
+        version: str,
+        is_single: bool,
+        exclude_run_id: str,
+    ) -> tuple[list[str], int]:
+        node_clause: dict[str, Any] = {"node_count": 1} if is_single else {"node_count": {"$gt": 1}}
+        flt: dict[str, Any] = {
+            "$and": [
+                {"baseline": True},
+                {"version": version},
+                node_clause,
+                {"$nor": [self._run_match_filter(exclude_run_id)]},
+            ]
+        }
+        coll = self._db["perf_latency"]
+        existing_docs = await coll.find(flt, {"run_id": 1, "execution_id": 1}).to_list(length=2000)
+        replaced_run_ids = sorted(
+            {str(d.get("run_id") or d.get("execution_id") or "") for d in existing_docs} - {""}
+        )
+        if not existing_docs:
+            return [], 0
+        res = await coll.update_many(flt, {"$set": {"baseline": False}})
+        return replaced_run_ids, int(res.modified_count)
+
+    async def update_run_baseline(
+        self,
+        *,
+        run_id: str,
+        baseline: bool,
+    ) -> int:
+        res = await self._db["perf_latency"].update_many(
+            self._run_match_filter(run_id),
+            {"$set": {"baseline": baseline}},
+        )
+        return int(res.matched_count)

@@ -2,11 +2,18 @@
 import DeltaPill from '@/components/DeltaPill.vue'
 import type { PerfSeries, TargetComparisonSummary } from '@/types/perf'
 import { SERIES_PALETTE } from '@/utils/format'
+import { formatSeriesDisplayName } from '@/utils/scenario'
 
-const { baseline, summaries } = defineProps<{
+const { baseline, targets, summaries } = defineProps<{
   baseline: PerfSeries
+  targets: PerfSeries[]
   summaries: TargetComparisonSummary[]
 }>()
+
+function targetDisplayLabel(targetKey: string, fallback: string): string {
+  const found = targets.find((t) => t.series_key === targetKey)
+  return found ? formatSeriesDisplayName(found) : fallback
+}
 
 function verdictMeta(verdict: TargetComparisonSummary['verdict']) {
   switch (verdict) {
@@ -35,9 +42,9 @@ function verdictMeta(verdict: TargetComparisonSummary['verdict']) {
       >
         <div>
           <div class="text-xs font-bold text-[var(--ink-primary)]">
-            {{ item.target_label }}
+            {{ targetDisplayLabel(item.target_key, item.target_label) }}
             <span class="mx-1.5 font-normal text-[var(--ink-muted)]">vs</span>
-            <span class="text-[var(--accent-cobalt)]">{{ baseline.short_label }}</span>
+            <span class="text-[var(--accent-cobalt)]">{{ formatSeriesDisplayName(baseline) }}</span>
           </div>
           <div class="mt-0.5 font-mono-num text-[11px] text-[var(--ink-muted)]">
             对齐共有并发点:

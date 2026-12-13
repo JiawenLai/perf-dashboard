@@ -5,6 +5,7 @@ from app.schemas.perf import DataScope
 from app.services.perf_service import (
     build_compare_presets,
     build_records_response,
+    build_run_summaries,
     build_series_list,
     compare_series,
     compute_metric_delta,
@@ -213,3 +214,46 @@ def test_build_mongo_filter_and_series_key_parsing() -> None:
     )
     assert "$and" in flt
     assert parse_series_key("exec-a::tc-b") == ("exec-a", "tc-b")
+
+
+def test_build_run_summaries_groups_by_run_id() -> None:
+    docs = [
+        _sample_doc(
+            execution_id="exec-base",
+            testcase_id="tc-gw",
+            concurrency=16,
+            p90_ttft=1200,
+            throughput=520,
+            baseline=True,
+            version="v1.0.0",
+        ),
+        _sample_doc(
+            execution_id="exec-v11",
+            testcase_id="tc-gw",
+            concurrency=16,
+            p90_ttft=980,
+            throughput=640,
+            baseline=False,
+            version="v1.1.0",
+        ),
+        _sample_doc(
+            execution_id="exec-v11",
+            testcase_id="tc-direct",
+            concurrency=16,
+            p90_ttft=820,
+            throughput=700,
+            baseline=False,
+            version="v1.1.0",
+            access_path="direct",
+            router_type="direct",
+        ),
+    ]
+    summary = build_run_summaries([normalize_record(d) for d in docs])
+    assert len(summary.runs) == 2
+    assert summary.baseline_versions == ["v1.0.0"]
+    v11_run = next(r for r in summary.runs if r.run_id == "run-v1.1.0")
+    assert v11_run.record_count == 2
+    assert v11_run.series_count == 2
+    assert sorted(v11_run.testcase_ids) == ["tc-direct", "tc-gw"]
+    assert v11_run.best_p90_ttft == 820.0
+    assert v11_run.max_throughput == 700.0
