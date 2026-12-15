@@ -1,15 +1,27 @@
 # 后端开发规范（`backend/`）
 
 - 使用 Python 3.12+（当前开发环境为 3.13）和 `uv` 执行依赖管理、Lint 与测试命令。
-- 通过 FastAPI `lifespan`（`app/core/database.py`）统一管理 `pymongo.AsyncMongoClient` 生命周期。
-- 严格遵循分层职责：
-  - `api/v1/endpoints/`：仅负责 HTTP 参数解析、校验与依赖注入。
-  - `services/`：负责记录归一化、SLO 判定、Run/Series 分组、对比差值与 Verdict 计算。
-  - `repositories/`：负责构建 MongoDB 查询条件、执行异步查询以及基线标记更新。
-  - `schemas/`：定义强类型 Pydantic v2 模型（前后端权威契约）。
-- 所有涉及 `scope`（`DataScope`）的查询，必须先通过 `repositories/perf_repository.py` 中的 `SCOPE_TO_COLLECTION` 白名单映射后再访问集合或视图。
-- 遵守数据库写操作边界：仅允许 `update_run_baseline` 与 `replace_existing_baseline_for_version_topology` 写入 `perf_latency`，且只能更新 `baseline` 字段。
+- 通过 FastAPI `lifespan`（`app/main.py` + `app/core/database.py`）统一管理 `pymongo.AsyncMongoClient` 及已注册模块的 `on_startup` / `on_shutdown` 生命周期。
+- 架构采用 **核心底座（`app/core/`）+ 垂直业务模块（`app/modules/`）** 的模块化单体结构：
+  - `app/core/`：平台基础设施，严禁反向依赖具体业务模块。
+    - `config.py`：配置加载（支持 `ENABLED_MODULES` 按需启用模块）。
+    - `database.py`：`MongoManager` 连接管理。
+    - `module.py`：`BackendModule` 契约与 `ModuleRegistry` 模块装配中心。
+    - `events.py`：`EventBus` 轻量异步领域事件总线。
+    - `metrics.py`：`MetricDefinition` / `MetricProfile` / `MetricRegistry` 指标元信息注册表。
+    - `runner.py`：`RunnerAdapter` 插件协议与 `RunnerRegistry` 压测执行器注册表。
+    - `platform_router.py` & `platform_schemas.py`：平台接口 `/api/v1/health` 与 `/api/v1/platform/info`。
+  - `app/modules/<domain>/`：垂直业务模块，内部遵循分层职责：
+    - `router.py`：仅负责 HTTP 参数解析、校验、依赖注入与事件发布。
+    - `service.py`：核心业务计算与规则编排。
+    - `repository.py`：数据查询与持久化边界（仅访问本模块数据）。
+    - `schemas.py`：强类型 Pydantic v2 模型（前后端权威契约）。
+    - `module.py`：导出 `BackendModule` 实例，并在 `app/modules/registry.py` 注册。
+- 新增功能模块前请先阅读 `docs/extending.md`；跨模块协作通过 `service` 或 `EventBus` 解耦，禁止直连其他模块 Repository。
+- `analytics` 模块红线：
+  - 所有涉及 `scope`（`DataScope`）的查询，必须先通过 `modules/analytics/repository.py` 中的 `SCOPE_TO_COLLECTION` 白名单映射后再访问集合或视图。
+  - 遵守数据库写操作边界：仅允许 `update_run_baseline` 与 `replace_existing_baseline_for_version_topology` 写入 `perf_latency`，且只能更新 `baseline` 字段。
 - 测试说明：
-  - `tests/test_perf_service.py` 与 `tests/test_baseline_marking.py` 为纯离线单测/Mock 测试。
+  - `tests/test_perf_service.py`、`tests/test_baseline_marking.py` 与 `tests/test_platform_framework.py` 为纯离线单测/Mock 测试。
   - `tests/test_api.py` 为实时集成测试，会直接查询 `.env` 指向的 MongoDB 实例。
 - 完成后端改动前，运行 `uv run ruff check .` 和 `uv run pytest -v`（无 MongoDB 环境时至少跑通离线单测）。

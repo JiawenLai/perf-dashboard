@@ -1,0 +1,82 @@
+import { BookmarkCheck, GitCompareArrows, Layers } from 'lucide-vue-next'
+import type { PlatformModule } from '@/core/registry/types'
+
+export const analyticsModule: PlatformModule = {
+  id: 'analytics',
+  name: '性能看板与基线分析',
+  description: '压测轮次列表、单轮指标下钻、版本基线归档及多组曲线对比 Verdict 分析',
+  order: 20,
+  status: 'active',
+  navGroup: {
+    id: 'analytics',
+    label: '性能分析看板',
+    items: [
+      {
+        id: 'runs',
+        label: '测试轮次',
+        to: '/',
+        icon: Layers,
+        description: '浏览压测轮次、下钻场景透视矩阵与标注基线',
+        matchRouteNames: ['runs', 'run-detail'],
+      },
+      {
+        id: 'baselines',
+        label: '基线版本',
+        to: '/baselines',
+        icon: BookmarkCheck,
+        description: '查看各版本基线档案与跨版本演进趋势',
+        matchRouteNames: ['baselines'],
+      },
+      {
+        id: 'compare',
+        label: '轮次对比',
+        to: '/compare',
+        icon: GitCompareArrows,
+        description: '基准组与目标曲线的并发对齐差值与 Verdict 评估',
+        matchRouteNames: ['compare'],
+      },
+    ],
+  },
+  routes: [
+    {
+      path: '/',
+      name: 'runs',
+      component: () => import('@/modules/analytics/features/runs/RunsListView.vue'),
+      meta: {
+        moduleId: 'analytics',
+        title: '测试轮次',
+        subtitle: '压测轮次总览与版本基线管理',
+      },
+    },
+    {
+      path: '/runs/:runId',
+      name: 'run-detail',
+      component: () => import('@/modules/analytics/features/runs/RunDetailView.vue'),
+      meta: {
+        moduleId: 'analytics',
+        title: '轮次详情',
+        subtitle: '单轮压测场景矩阵、并发曲线与明细抽屉',
+      },
+    },
+    {
+      path: '/baselines',
+      name: 'baselines',
+      component: () => import('@/modules/analytics/features/baselines/BaselineView.vue'),
+      meta: {
+        moduleId: 'analytics',
+        title: '基线版本',
+        subtitle: '单机/集群版本基线归档与跨版本演进',
+      },
+    },
+    {
+      path: '/compare',
+      name: 'compare',
+      component: () => import('@/modules/analytics/features/compare/CompareView.vue'),
+      meta: {
+        moduleId: 'analytics',
+        title: '轮次对比',
+        subtitle: '基准组与目标曲线并发对齐对比',
+      },
+    },
+  ],
+}

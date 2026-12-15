@@ -16,6 +16,12 @@ async def test_live_api_endpoints() -> None:
         assert health_data["mongodb_connected"] is True
         assert health_data["counts"]["perf_latency"] >= 16
 
+        info = await client.get("/api/v1/platform/info")
+        assert info.status_code == 200
+        info_data = info.json()
+        assert any(m["id"] == "analytics" for m in info_data["modules"])
+        assert any(p["id"] == "llm_inference" for p in info_data["metric_profiles"])
+
         facets = await client.get("/api/v1/filters?scope=all")
         assert facets.status_code == 200
         facets_data = facets.json()

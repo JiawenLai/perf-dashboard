@@ -1,6 +1,6 @@
 # 业务概念与计算口径
 
-本文档记录项目中的核心业务规则，对应代码实现位于 `backend/app/services/perf_service.py`、`backend/app/api/v1/endpoints/perf.py` 和 `frontend/src/utils/scenario.ts`。
+本文档记录项目中的核心业务规则，对应代码实现位于 `backend/app/modules/analytics/service.py`、`backend/app/modules/analytics/router.py`、`backend/app/core/metrics.py` 和 `frontend/src/modules/analytics/utils/scenario.ts`。
 
 ## 核心概念
 
@@ -10,7 +10,7 @@
   - `node_count == 1` → `single`（前端展示为 `单机`）
   - `node_count > 1` → `cluster({node_count}N)`（前端展示为 `{N}节点集群`）
   - 若同一轮次下包含多种 `node_count`，前端展示为 `混合拓扑`；后端在做基线替换判定时，仅当该轮次**所有**记录均满足 `node_count == 1` 才视为单机，否则按集群处理。
-- **场景分类（Scenario，见 `frontend/src/utils/scenario.ts`）**：
+- **场景分类（Scenario，见 `frontend/src/modules/analytics/utils/scenario.ts`）**：
   - `direct`（直连 Mock）：`access_path === "direct"` 或 `router_type === "direct"`
   - `aggregate`（聚合路由）：`router_type === "aggregate"`
   - `semantic`（语义路由）：`router_type === "semantic"`
@@ -38,7 +38,7 @@
 
 ## 基线对比与 Verdict 判定规则
 
-实现位于 `compare_series`（`backend/app/services/perf_service.py`）：
+实现位于 `compare_series`（`backend/app/modules/analytics/service.py`，指标优劣方向由 `backend/app/core/metrics.py` 中的 `MetricProfile` 声明）：
 - **并发对齐**：将 1 组基准曲线与 1~3 组目标曲线按 `concurrency` 精确对齐。
   - `all_concurrencies`：基准组与所有目标组并发点的并集。
   - `shared_concurrencies`：基准组与至少一个目标组共同拥有的并发点。
@@ -62,5 +62,5 @@
   1. **版本迭代对比**：以基线曲线为基准，匹配相同 `testcase_id` 与 `node_count` 的最多 3 条非基线曲线。
   2. **网关开销评估**：以 `direct` 直连曲线为基准，匹配相同 `version`、`node_count`、`token_ratio` 的最多 2 条 `gateway` 曲线。
   3. **跨基线对比**：当存在 `>= 2` 条基线曲线时，以第 1 条基线对比其余最多 3 条基线。
-- **网关开销（`computeGatewayOverheads`，位于 `frontend/src/utils/scenario.ts`）**：
+- **网关开销（`computeGatewayOverheads`，位于 `frontend/src/modules/analytics/utils/scenario.ts`）**：
   - 将 `aggregate` / `semantic` 记录与相同 `(node_count, token_ratio, concurrency)` 下的 `direct` 记录配对，计算平均 TTFT 额外耗时（ms 与 %）以及吞吐变化百分比。

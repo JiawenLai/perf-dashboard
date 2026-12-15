@@ -3,8 +3,8 @@ from typing import Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.api.deps import get_perf_repository
 from app.main import app
+from app.modules.analytics.deps import get_perf_repository
 
 
 class FakeBaselineRepo:

@@ -2,7 +2,7 @@
 
 ## 集合与视图
 
-所有查询均通过 `DataScope` 白名单（位于 `backend/app/repositories/perf_repository.py` 中的 `SCOPE_TO_COLLECTION`）映射到以下集合或视图：
+所有查询均通过 `DataScope` 白名单（位于 `backend/app/modules/analytics/repository.py` 中的 `SCOPE_TO_COLLECTION`）映射到以下集合或视图：
 
 | `DataScope` | MongoDB 名称 | 类型 | 过滤条件 / 范围 |
 | :--- | :--- | :--- | :--- |

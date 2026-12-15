@@ -109,6 +109,7 @@ docker compose --profile local-mongo exec -T mongo \
 | `MONGO_URI` | 后端 / Compose | `mongodb://admin:change_me_123@localhost:27017/perf_db?authSource=admin` | MongoDB 连接串；使用 root/admin 鉴权时必须包含 `authSource` |
 | `MONGO_DB` | 后端 / Compose | `perf_db` | 目标数据库名 |
 | `CORS_ORIGINS` | 后端 / Compose | `http://localhost:5173,http://127.0.0.1:5173` | 跨域白名单（逗号分隔）；经内置 Nginx 同源反代 `/api/` 时一般无需额外配置 |
+| `ENABLED_MODULES` | 后端 / Compose | 空（启用全部已注册模块） | 按逗号分隔指定启用的后端模块 ID（如 `analytics`），留空则加载 `ALL_MODULES` 全部模块 |
 | `WEB_PORT` | Compose (`frontend`) | `80` | 宿主机对外暴露的 HTTP 端口 |
 | `APP_TAG` | Compose | `latest` | 前后端镜像标签，用于版本发布与快速回滚 |
 | `PYTHON_IMAGE` / `UV_IMAGE` / `NODE_IMAGE` / `NGINX_IMAGE` | Docker 构建参数 | 见 `docker-compose.yml` | 内网基础镜像源覆盖地址 |
@@ -142,7 +143,7 @@ cd frontend; pnpm install; pnpm dev
 cd backend
 uv run ruff check .
 # 纯离线单测（不依赖 MongoDB）：
-uv run pytest tests/test_perf_service.py tests/test_baseline_marking.py -v
+uv run pytest tests/test_perf_service.py tests/test_baseline_marking.py tests/test_platform_framework.py -v
 # 全量测试（tests/test_api.py 会实时查询 .env 指向的 MongoDB perf_db）：
 uv run pytest -v
 

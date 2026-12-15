@@ -1,8 +1,8 @@
 from datetime import UTC, datetime
 
-from app.repositories.perf_repository import PerfRepository
-from app.schemas.perf import DataScope
-from app.services.perf_service import (
+from app.modules.analytics.repository import PerfRepository
+from app.modules.analytics.schemas import DataScope
+from app.modules.analytics.service import (
     build_compare_presets,
     build_records_response,
     build_run_summaries,
