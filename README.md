@@ -1,4 +1,4 @@
-# perf-dashboard（PerfBench Platform）
+# perf-platform（PerfBench Platform）
 
 可扩展的 ACG / LLM 性能测试与分析平台（前端 **Vue 3 + TypeScript + ECharts** 微内核 Shell，后端 **FastAPI + MongoDB** 模块化单体）。
 

@@ -25,7 +25,7 @@ FastAPI 模块化单体后端（backend/app/）
   │   └── platform_router.py 平台级接口（/api/v1/health、/api/v1/platform/info）
   └── modules/               垂直业务域模块（每个模块自包含 router/schemas/service/repository）
       ├── registry.py        集中模块注册入口
-      └── analytics/         性能看板与基线分析模块（原 perf-dashboard 完整迁入）
+      └── analytics/         性能看板与基线分析模块（原压测看板完整迁入）
         │
         ▼  JSON over HTTP（/api/v1；开发期 Vite 代理至 :8000，生产期经 Nginx 反代）
 Vue 3 微内核平台前端（frontend/src/）

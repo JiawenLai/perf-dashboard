@@ -1,4 +1,4 @@
-# AGENTS.md — perf-dashboard
+# AGENTS.md — perf-platform
 
 可扩展的 ACG / LLM 性能测试与分析平台（前端 **Vue 3 + TypeScript + ECharts** 微内核 Shell，后端 **FastAPI + PyMongo Async** 模块化单体，结果面数据源 **MongoDB `perf_db`**）。现有压测看板以 `analytics` 业务模块挂载在平台骨架之上。
 

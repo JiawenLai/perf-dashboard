@@ -1,6 +1,6 @@
 services:
   backend:
-    image: perf-dashboard-backend:${APP_TAG:-latest}
+    image: perf-platform-backend:${APP_TAG:-latest}
     build:
       context: .
       dockerfile: deploy/backend.Dockerfile
@@ -18,7 +18,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   frontend:
-    image: perf-dashboard-frontend:${APP_TAG:-latest}
+    image: perf-platform-frontend:${APP_TAG:-latest}
     build:
       context: .
       dockerfile: deploy/frontend.Dockerfile

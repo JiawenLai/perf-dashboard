@@ -16,7 +16,7 @@
 
 - **上游写入方**（压测执行器 / 数据入库管道）：负责向 `perf_latency` 写入完整压测文档。
   - `<!-- TODO: 补充上游压测入库脚本或仓库地址、触发方式及写入频率 -->`
-- **本看板系统（`perf-dashboard`）**：
+- **本平台分析模块（`perf-platform` / `analytics`）**：
   - **读取** `perf_latency` 及其 4 个视图。
   - **唯一写入操作**：通过 `PATCH /api/v1/runs/{run_id}/baseline` 更新 `perf_latency` 中文档的 `baseline` 布尔字段（`update_run_baseline`、`replace_existing_baseline_for_version_topology`）。
   - 严禁修改性能指标、SLO 阈值、软硬件环境字段，严禁删除文档。

@@ -31,7 +31,7 @@ docker compose up -d --build
 
 # 2b. 若需同机启动 MongoDB 容器：
 #     先将 .env 中 MONGO_URI 改为 mongodb://admin:<你的密码>@mongo:27017/perf_db?authSource=admin
-#     并设置 MONGO_DATA_DIR=/data/perf-dashboard/mongo
+#     并设置 MONGO_DATA_DIR=/data/perf-platform/mongo
 docker compose --profile local-mongo up -d --build
 ```
 
@@ -47,22 +47,22 @@ docker compose --profile local-mongo up -d --build
 export APP_TAG=v1.0.0
 
 docker compose build
-docker save -o perf-dashboard-${APP_TAG}.tar \
-  perf-dashboard-backend:${APP_TAG} \
-  perf-dashboard-frontend:${APP_TAG}
+docker save -o perf-platform-${APP_TAG}.tar \
+  perf-platform-backend:${APP_TAG} \
+  perf-platform-frontend:${APP_TAG}
 
 # 如目标机也要同机起 MongoDB，额外导出 mongo 镜像：
 # docker pull mongo:8
 # docker save -o mongo-8.tar mongo:8
 ```
 
-**步骤 2：将文件拷贝至内网 Linux 服务器（如 `/opt/perf-dashboard`）**
-至少需要拷贝：`perf-dashboard-${APP_TAG}.tar`、`docker-compose.yml`、`.env.example`、`deploy/mongo-init.js`（如需同机起 Mongo）。
+**步骤 2：将文件拷贝至内网 Linux 服务器（如 `/opt/perf-platform`）**
+至少需要拷贝：`perf-platform-${APP_TAG}.tar`、`docker-compose.yml`、`.env.example`、`deploy/mongo-init.js`（如需同机起 Mongo）。
 
 **步骤 3：在内网 Linux 服务器导入并启动**
 ```bash
-cd /opt/perf-dashboard
-docker load -i perf-dashboard-v1.0.0.tar
+cd /opt/perf-platform
+docker load -i perf-platform-v1.0.0.tar
 
 cp .env.example .env
 chmod 600 .env
@@ -157,7 +157,7 @@ cd frontend; pnpm typecheck; pnpm build
 
 > 请补充实际内网部署后的环境信息（**切勿写入明文密码**）：
 
-- **服务器部署路径与访问地址**：`<!-- TODO: 如 http://perf.internal.example.com，部署目录 /opt/perf-dashboard -->`
+- **服务器部署路径与访问地址**：`<!-- TODO: 如 http://perf.internal.example.com，部署目录 /opt/perf-platform -->`
 - **MongoDB 接入方式**：`<!-- TODO: 复用独立 MongoDB（主机说明）或同机 local-mongo -->`
 - **内网镜像/包源地址**：`<!-- TODO: 私有 Harbor / PyPI / npm 源说明 -->`
 

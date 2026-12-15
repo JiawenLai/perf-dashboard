@@ -1,5 +1,5 @@
 [project]
-name = "perf-dashboard-backend"
+name = "perf-platform-backend"
 version = "0.1.0"
 description = "FastAPI analytics backend for ACG/LLM performance benchmark dashboard"
 requires-python = ">=3.12"
