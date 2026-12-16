@@ -1,3 +1,5 @@
+name: perf-platform
+
 services:
   backend:
     image: perf-platform-backend:${APP_TAG:-latest}
