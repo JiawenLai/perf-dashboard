@@ -1,9 +1,16 @@
+import math
+import re
 from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
 from app.core.metrics import LLM_INFERENCE_PROFILE, MetricProfile
 from app.modules.analytics.schemas import (
+    AcgLifecycleUs,
+    AcgPhaseStats,
+    BenchmarkDetailResponse,
+    BuildInfo,
+    CapacitySummaryItem,
     ComparePreset,
     CompareResponse,
     ConcurrencyDiffRow,
@@ -11,32 +18,42 @@ from app.modules.analytics.schemas import (
     ErrorInfo,
     FilterFacetsResponse,
     MetricDelta,
+    NodeBalanceStat,
     PerfRecord,
     PerfSeries,
     RecordsResponse,
     RecordsSummary,
+    RequestCounts,
     ResourceMetrics,
+    RunEnvInfo,
     RunListResponse,
+    RunListStats,
+    RunSloPolicy,
     RunSummary,
     SloConfig,
+    SteadyWindowInfo,
     TargetComparisonSummary,
     TargetConcurrencyDiff,
+    TimeBucketPoint,
+    TraceFileInfo,
 )
+from app.modules.analytics.trace_loader import trace_file_exists
 
 SERIES_KEY_SEP = "::"
+_TOKEN_PART_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kKmM])?\s*$")
 
 
-def make_series_key(execution_id: str, testcase_id: str) -> str:
-    return f"{execution_id}{SERIES_KEY_SEP}{testcase_id}"
+def make_series_key(run_id: str, testcase_id: str) -> str:
+    return f"{run_id}{SERIES_KEY_SEP}{testcase_id}"
 
 
 def parse_series_key(series_key: str) -> tuple[str, str]:
     if SERIES_KEY_SEP not in series_key:
         raise ValueError(f"Invalid series_key format: {series_key!r}")
-    exec_id, tc_id = series_key.split(SERIES_KEY_SEP, 1)
-    if not exec_id or not tc_id:
+    run_id, tc_id = series_key.split(SERIES_KEY_SEP, 1)
+    if not run_id or not tc_id:
         raise ValueError(f"Invalid series_key format: {series_key!r}")
-    return exec_id, tc_id
+    return run_id, tc_id
 
 
 def _as_float(val: Any) -> float | None:
@@ -57,112 +74,411 @@ def _as_int(val: Any) -> int | None:
         return None
 
 
-def normalize_record(doc: dict[str, Any]) -> PerfRecord:
-    execution_id = str(doc.get("execution_id", ""))
-    testcase_id = str(doc.get("testcaseID", ""))
-    node_count = _as_int(doc.get("node_count")) or 1
-    topology = "single" if node_count == 1 else f"cluster({node_count}N)"
+def _parse_token_part(raw: str) -> int | None:
+    m = _TOKEN_PART_RE.match(raw)
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "").lower()
+    if unit == "k":
+        return int(round(num * 1024))
+    if unit == "m":
+        return int(round(num * 1024 * 1024))
+    return int(round(num))
 
-    sw = doc.get("env_key_software_config") or {}
-    hw = doc.get("env_key_hardware_config") or {}
-    custom = doc.get("custom") or {}
-    raw_res = custom.get("resource_metrics") or {}
-    raw_err = custom.get("errors") or {}
+
+def parse_token_ratio(token_ratio: str | None) -> tuple[int | None, int | None]:
+    if not token_ratio or ":" not in token_ratio:
+        return None, None
+    left, right = token_ratio.split(":", 1)
+    return _parse_token_part(left), _parse_token_part(right)
+
+
+def token_ratio_sort_key(ratio: str) -> tuple[int, int, str]:
+    inp, out = parse_token_ratio(ratio)
+    return (inp if inp is not None else 10**9, out if out is not None else 10**9, ratio)
+
+
+def parse_build_info(raw: Any) -> BuildInfo:
+    if not isinstance(raw, dict):
+        return BuildInfo()
+    return BuildInfo(
+        product=str(raw.get("product") or "ACG"),
+        version=raw.get("version"),
+        build_time=raw.get("build_time") or raw.get("buildTime"),
+        git_branch=raw.get("git_branch") or raw.get("gitBranch"),
+        git_commit_id=raw.get("git_commit_id") or raw.get("gitCommitID"),
+    )
+
+
+def parse_run_env(raw: Any) -> RunEnvInfo:
+    if not isinstance(raw, dict):
+        return RunEnvInfo()
+    return RunEnvInfo(
+        hw_info_id=raw.get("hw_info_id"),
+        testbed_id=raw.get("testbed_id"),
+        hardware=dict(raw.get("hardware") or {}),
+        software=dict(raw.get("software") or {}),
+    )
+
+
+def _parse_slo_acg_ms(d: dict[str, Any]) -> float | None:
+    val = _as_float(d.get("p90_acg_overhead_ms"))
+    if val is not None:
+        return val
+    return _as_float(d.get("p90_ttft_ms"))
+
+
+def parse_run_slo_policy(raw: Any) -> RunSloPolicy | None:
+    if not isinstance(raw, dict):
+        return None
+    tier = raw.get("tier")
+    raw_def = raw.get("default")
+    if isinstance(raw_def, dict):
+        default_cfg = SloConfig(
+            tier=raw_def.get("tier") or tier,
+            p90_acg_overhead_ms=_parse_slo_acg_ms(raw_def),
+            success_rate_min=_as_float(raw_def.get("success_rate_min")),
+        )
+    else:
+        default_cfg = SloConfig(
+            tier=tier,
+            p90_acg_overhead_ms=_parse_slo_acg_ms(raw),
+            success_rate_min=_as_float(raw.get("success_rate_min")),
+        )
+    by_input: dict[str, SloConfig] = {}
+    raw_by = raw.get("by_input")
+    if isinstance(raw_by, dict):
+        for k, v in raw_by.items():
+            if isinstance(v, dict):
+                by_input[str(k)] = SloConfig(
+                    tier=v.get("tier") or tier,
+                    p90_acg_overhead_ms=_parse_slo_acg_ms(v),
+                    success_rate_min=_as_float(v.get("success_rate_min")),
+                )
+    return RunSloPolicy(tier=tier, default=default_cfg, by_input=by_input)
+
+
+def resolve_slo_for_point(
+    run_slo: RunSloPolicy | None,
+    token_label: str | None,
+) -> SloConfig | None:
+    if run_slo is None:
+        return None
+    if token_label and token_label in run_slo.by_input:
+        override = run_slo.by_input[token_label]
+        return SloConfig(
+            tier=override.tier or run_slo.tier,
+            p90_acg_overhead_ms=(
+                override.p90_acg_overhead_ms
+                if override.p90_acg_overhead_ms is not None
+                else run_slo.default.p90_acg_overhead_ms
+            ),
+            success_rate_min=(
+                override.success_rate_min
+                if override.success_rate_min is not None
+                else run_slo.default.success_rate_min
+            ),
+        )
+    return run_slo.default
+
+
+def _parse_acg_phase(raw: Any) -> AcgPhaseStats | None:
+    if not isinstance(raw, dict):
+        return None
+    return AcgPhaseStats(
+        mean=_as_float(raw.get("mean")),
+        p50=_as_float(raw.get("p50")),
+        p90=_as_float(raw.get("p90")),
+        p99=_as_float(raw.get("p99")),
+    )
+
+
+def _parse_acg_lifecycle(raw: Any) -> AcgLifecycleUs | None:
+    if not isinstance(raw, dict):
+        return None
+    req = _parse_acg_phase(raw.get("req_to_mock"))
+    resp = _parse_acg_phase(raw.get("resp_to_perf"))
+    if req is None and resp is None:
+        return None
+    return AcgLifecycleUs(req_to_mock=req, resp_to_perf=resp)
+
+
+def _parse_trace_file(raw: Any, trace_storage_dir: str | None) -> TraceFileInfo | None:
+    if not isinstance(raw, dict) or not raw.get("path"):
+        return None
+    rel_path = str(raw["path"])
+    available = (
+        trace_file_exists(trace_storage_dir, rel_path) if trace_storage_dir is not None else False
+    )
+    return TraceFileInfo(
+        path=rel_path,
+        format=str(raw.get("format") or "parquet"),
+        total_count=_as_int(raw.get("total_count")) or 0,
+        size_bytes=_as_int(raw.get("size_bytes")) or 0,
+        available=available,
+    )
+
+
+def normalize_record(
+    bm_doc: dict[str, Any],
+    run_doc: dict[str, Any] | None = None,
+    *,
+    trace_storage_dir: str | None = None,
+) -> PerfRecord:
+    run = run_doc or {}
+    run_id = str(bm_doc.get("run_id") or run.get("run_id") or "")
+    testcase_id = str(bm_doc.get("testcase_id") or "")
+    benchmark_id = str(bm_doc.get("benchmark_id") or bm_doc.get("_id") or f"{run_id}:{testcase_id}")
+
+    deploy_mode = str(run.get("deploy_mode") or "single")
+    node_count = 3 if deploy_mode == "cluster" else 1
+    topology = "cluster(3N)" if deploy_mode == "cluster" else "single"
+
+    build_info = parse_build_info(run.get("build_info"))
+    env = parse_run_env(run.get("env"))
+    run_slo = parse_run_slo_policy(run.get("slo"))
+
+    routing = bm_doc.get("routing") or {}
+    workload = bm_doc.get("workload") or {}
+    window = bm_doc.get("window") or {}
+    raw_counts = bm_doc.get("counts") or {}
+    metrics = bm_doc.get("metrics") or {}
+    ttft = metrics.get("ttft_ms") or {}
+    e2el = metrics.get("e2el_ms") or {}
+    tpot = metrics.get("tpot_ms") or {}
+    itl = metrics.get("itl_ms") or {}
+    tp = metrics.get("throughput") or {}
+    raw_res = bm_doc.get("resources") or {}
+    raw_err = bm_doc.get("errors") or {}
     raw_err_dist = raw_err.get("dist") or {}
     err_dist = {str(k): int(v) for k, v in raw_err_dist.items() if _as_int(v) is not None}
-    error_count = sum(err_dist.values())
 
-    raw_slo = doc.get("slo")
-    slo: SloConfig | None = None
-    if isinstance(raw_slo, dict):
-        slo = SloConfig(
-            tier=raw_slo.get("tier"),
-            p90_ttft_ms=_as_float(raw_slo.get("p90_ttft_ms")),
-            success_rate_min=_as_float(raw_slo.get("success_rate_min")),
-        )
+    total_req = _as_int(raw_counts.get("total")) or 0
+    succeeded = _as_int(raw_counts.get("succeeded")) or 0
+    failed = _as_int(raw_counts.get("failed")) or 0
+    cancelled = _as_int(raw_counts.get("cancelled")) or 0
+    success_rate = _as_float(raw_counts.get("success_rate"))
+    if success_rate is None and total_req > 0:
+        success_rate = round(succeeded / total_req, 4)
 
-    p90_ttft = _as_float(doc.get("P90_TTFT"))
-    success_rate = _as_float(doc.get("success_rate"))
+    counts = RequestCounts(
+        total=total_req,
+        succeeded=succeeded,
+        failed=failed,
+        cancelled=cancelled,
+        success_rate=success_rate,
+    )
+    error_count = sum(err_dist.values()) if err_dist else (failed + cancelled)
 
-    slo_ttft_passed: bool | None = None
+    token_label = workload.get("label")
+    parsed_in, parsed_out = parse_token_ratio(token_label)
+    input_tokens = _as_int(workload.get("input_tokens")) or parsed_in
+    output_tokens = _as_int(workload.get("output_tokens")) or parsed_out
+    concurrency = _as_int(workload.get("concurrency")) or 0
+
+    p50_ttft = _as_float(ttft.get("p50"))
+    p90_ttft = _as_float(ttft.get("p90"))
+    p95_ttft = _as_float(ttft.get("p95"))
+    p99_ttft = _as_float(ttft.get("p99"))
+    max_ttft = _as_float(ttft.get("max"))
+    p99_p50_ratio: float | None = None
+    if p99_ttft is not None and p50_ttft is not None and p50_ttft > 0:
+        p99_p50_ratio = round(p99_ttft / p50_ttft, 2)
+
+    acg_lifecycle_us = _parse_acg_lifecycle(bm_doc.get("acg_lifecycle_us"))
+    p90_acg_overhead_ms: float | None = None
+    if acg_lifecycle_us is not None:
+        req_p90 = acg_lifecycle_us.req_to_mock.p90 if acg_lifecycle_us.req_to_mock else None
+        resp_p90 = acg_lifecycle_us.resp_to_perf.p90 if acg_lifecycle_us.resp_to_perf else None
+        if req_p90 is not None or resp_p90 is not None:
+            p90_acg_overhead_ms = round(((req_p90 or 0.0) + (resp_p90 or 0.0)) / 1000.0, 2)
+
+    slo = resolve_slo_for_point(run_slo, token_label)
+    slo_acg_passed: bool | None = None
     slo_success_passed: bool | None = None
     if slo is not None:
-        if slo.p90_ttft_ms is not None and p90_ttft is not None:
-            slo_ttft_passed = p90_ttft <= slo.p90_ttft_ms
+        if slo.p90_acg_overhead_ms is not None and p90_acg_overhead_ms is not None:
+            slo_acg_passed = p90_acg_overhead_ms <= slo.p90_acg_overhead_ms
         if slo.success_rate_min is not None and success_rate is not None:
             slo_success_passed = success_rate >= slo.success_rate_min
-
-    slo_checks = [c for c in (slo_ttft_passed, slo_success_passed) if c is not None]
+    slo_checks = [c for c in (slo_acg_passed, slo_success_passed) if c is not None]
     slo_passed = all(slo_checks) if slo_checks else None
 
+    steady_window: SteadyWindowInfo | None = None
+    if window.get("steady_start_s") is not None or window.get("steady_end_s") is not None:
+        steady_window = SteadyWindowInfo(
+            steady_start_s=_as_float(window.get("steady_start_s")),
+            steady_end_s=_as_float(window.get("steady_end_s")),
+        )
+
     return PerfRecord(
-        id=str(doc.get("_id", f"{execution_id}:{testcase_id}:{doc.get('concurrency', 0)}")),
-        series_key=make_series_key(execution_id, testcase_id),
-        execution_id=execution_id,
-        run_id=doc.get("run_id"),
+        id=str(bm_doc.get("_id") or benchmark_id),
+        benchmark_id=benchmark_id,
+        series_key=make_series_key(run_id, testcase_id),
+        run_id=run_id,
         testcase_id=testcase_id,
-        concurrency=_as_int(doc.get("concurrency")) or 0,
+        concurrency=concurrency,
+        deploy_mode=deploy_mode,
         node_count=node_count,
         topology=topology,
-        baseline=bool(doc.get("baseline", False)),
-        version=doc.get("version"),
-        date_version=doc.get("date_version"),
-        product_type=doc.get("product_type"),
-        cpu_type=doc.get("cpu_type"),
-        access_path=doc.get("access_path"),
-        router_type=doc.get("router_type"),
-        token_ratio=doc.get("token_ratio"),
-        hw_info_id=doc.get("hw_info_id"),
-        model=sw.get("model"),
-        engine=sw.get("engine"),
-        gateway_ver=sw.get("gateway_ver"),
-        mean_ttft=_as_float(doc.get("mean_TTFT")),
+        baseline=bool(run.get("is_baseline", False)),
+        build_info=build_info,
+        version=build_info.version,
+        access_path=routing.get("access_path"),
+        router_type=routing.get("router_type"),
+        router_algorithm=routing.get("algorithm"),
+        router_config=dict(routing.get("config") or {}),
+        token_ratio=token_label,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        test_mode=str(run.get("test_mode") or "step_steady"),
+        mode_config=dict(run.get("mode_config") or {}),
+        hw_info_id=env.hw_info_id,
+        testbed_id=env.testbed_id,
+        model=env.software.get("model"),
+        engine=env.software.get("engine"),
+        counts=counts,
+        mean_ttft=_as_float(ttft.get("mean")),
+        p50_ttft=p50_ttft,
         p90_ttft=p90_ttft,
-        mean_throughput=_as_float(doc.get("mean_throughput")),
-        throughput=_as_float(doc.get("throughput")),
-        mean_e2el=_as_float(doc.get("mean_E2EL")),
-        p90_e2el=_as_float(doc.get("P90_E2EL")),
+        p95_ttft=p95_ttft,
+        p99_ttft=p99_ttft,
+        max_ttft=max_ttft,
+        p99_p50_ratio=p99_p50_ratio,
+        mean_throughput=_as_float(tp.get("per_req_tok_s")),
+        throughput=_as_float(tp.get("total_tok_s")),
+        completion_tok_s=_as_float(tp.get("completion_tok_s")),
+        prompt_tok_s=_as_float(tp.get("prompt_tok_s")),
+        rps=_as_float(tp.get("rps")),
+        mean_e2el=_as_float(e2el.get("mean")),
+        p50_e2el=_as_float(e2el.get("p50")),
+        p90_e2el=_as_float(e2el.get("p90")),
+        p99_e2el=_as_float(e2el.get("p99")),
+        mean_tpot=_as_float(tpot.get("mean")),
+        p50_tpot=_as_float(tpot.get("p50")),
+        p90_tpot=_as_float(tpot.get("p90")),
+        p99_tpot=_as_float(tpot.get("p99")),
+        mean_itl=_as_float(itl.get("mean")),
+        p50_itl=_as_float(itl.get("p50")),
+        p90_itl=_as_float(itl.get("p90")),
+        p99_itl=_as_float(itl.get("p99")),
+        max_itl=_as_float(itl.get("max")),
         success_rate=success_rate,
         slo=slo,
-        slo_ttft_passed=slo_ttft_passed,
+        slo_acg_passed=slo_acg_passed,
         slo_success_passed=slo_success_passed,
         slo_passed=slo_passed,
-        sample_count=_as_int(custom.get("sample_count")),
-        duration_s=_as_float(custom.get("duration_s")),
+        duration_s=_as_float(window.get("duration_s")),
+        steady_window=steady_window,
+        p90_acg_overhead_ms=p90_acg_overhead_ms,
+        acg_lifecycle_us=acg_lifecycle_us,
         resource_metrics=ResourceMetrics(
             cpu_avg_pct=_as_float(raw_res.get("cpu_avg_pct")),
+            cpu_peak_pct=_as_float(raw_res.get("cpu_peak_pct")),
             mem_peak_mb=_as_float(raw_res.get("mem_peak_mb")),
+            net_in_mbps=_as_float(raw_res.get("net_in_mbps")),
+            net_out_mbps=_as_float(raw_res.get("net_out_mbps")),
+            active_fds_peak=_as_int(raw_res.get("active_fds_peak")),
         ),
         errors=ErrorInfo(
             dist=err_dist,
             details=list(raw_err.get("details") or []),
         ),
         error_count=error_count,
-        env_key_hardware_config=dict(hw),
-        env_key_software_config=dict(sw),
-        run_started_at=doc.get("run_started_at"),
-        run_finished_at=custom.get("run_finished_at"),
+        env=env,
+        trace_file=_parse_trace_file(bm_doc.get("trace_file"), trace_storage_dir),
+        run_started_at=window.get("started_at") or run.get("started_at"),
+        run_finished_at=window.get("finished_at") or run.get("finished_at"),
     )
 
 
-def apply_post_filters(
+def filter_records(
     records: list[PerfRecord],
     *,
+    baseline: bool | None = None,
+    versions: list[str] | None = None,
+    access_paths: list[str] | None = None,
+    router_types: list[str] | None = None,
+    router_algorithms: list[str] | None = None,
+    token_ratios: list[str] | None = None,
+    test_modes: list[str] | None = None,
+    testcase_ids: list[str] | None = None,
+    hw_info_ids: list[str] | None = None,
+    models: list[str] | None = None,
+    engines: list[str] | None = None,
+    run_ids: list[str] | None = None,
+    concurrencies: list[int] | None = None,
+    concurrency_min: int | None = None,
+    concurrency_max: int | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
     slo_status: str | None = None,
     has_errors: bool | None = None,
+    keyword: str | None = None,
 ) -> list[PerfRecord]:
-    result = records
+    out = records
+    if baseline is not None:
+        out = [r for r in out if r.baseline is baseline]
+
+    def _in_str(items: list[PerfRecord], attr: str, allowed: list[str] | None) -> list[PerfRecord]:
+        cleaned = {v for v in (allowed or []) if v}
+        if not cleaned:
+            return items
+        return [r for r in items if getattr(r, attr) in cleaned]
+
+    out = _in_str(out, "version", versions)
+    out = _in_str(out, "access_path", access_paths)
+    out = _in_str(out, "router_type", router_types)
+    out = _in_str(out, "router_algorithm", router_algorithms)
+    out = _in_str(out, "token_ratio", token_ratios)
+    out = _in_str(out, "test_mode", test_modes)
+    out = _in_str(out, "testcase_id", testcase_ids)
+    out = _in_str(out, "hw_info_id", hw_info_ids)
+    out = _in_str(out, "model", models)
+    out = _in_str(out, "engine", engines)
+    out = _in_str(out, "run_id", run_ids)
+
+    if concurrencies:
+        conc_set = set(concurrencies)
+        out = [r for r in out if r.concurrency in conc_set]
+    if concurrency_min is not None:
+        out = [r for r in out if r.concurrency >= concurrency_min]
+    if concurrency_max is not None:
+        out = [r for r in out if r.concurrency <= concurrency_max]
+    if date_from is not None:
+        out = [r for r in out if r.run_started_at is not None and r.run_started_at >= date_from]
+    if date_to is not None:
+        out = [r for r in out if r.run_started_at is not None and r.run_started_at <= date_to]
     if slo_status == "passed":
-        result = [r for r in result if r.slo_passed is True]
+        out = [r for r in out if r.slo_passed is True]
     elif slo_status == "failed":
-        result = [r for r in result if r.slo_passed is False]
-
+        out = [r for r in out if r.slo_passed is False]
     if has_errors is True:
-        result = [r for r in result if r.error_count > 0]
+        out = [r for r in out if r.error_count > 0]
     elif has_errors is False:
-        result = [r for r in result if r.error_count == 0]
-
-    return result
+        out = [r for r in out if r.error_count == 0]
+    if keyword and keyword.strip():
+        needle = keyword.strip().lower()
+        out = [
+            r
+            for r in out
+            if needle
+            in " ".join(
+                str(x or "")
+                for x in (
+                    r.run_id,
+                    r.testcase_id,
+                    r.version,
+                    r.build_info.git_branch,
+                    r.build_info.git_commit_id,
+                    r.hw_info_id,
+                    r.router_algorithm,
+                    r.model,
+                )
+            ).lower()
+        ]
+    return out
 
 
 def build_series_list(records: list[PerfRecord]) -> list[PerfSeries]:
@@ -174,13 +490,14 @@ def build_series_list(records: list[PerfRecord]) -> list[PerfSeries]:
     for series_key, pts in grouped.items():
         pts_sorted = sorted(pts, key=lambda r: r.concurrency)
         first = pts_sorted[0]
-        topo_cn = "单机" if first.node_count == 1 else f"{first.node_count}节点集群"
+        topo_cn = "单节点" if first.deploy_mode == "single" else "3节点集群"
         tag = "[基线] " if first.baseline else ""
         ver = first.version or "unknown"
-        path = f"{first.access_path or '-'}/{first.router_type or '-'}"
+        algo_suffix = f"({first.router_algorithm})" if first.router_algorithm else ""
+        route_part = first.router_type or first.access_path or "-"
         ratio = first.token_ratio or "-"
-        label = f"{tag}{ver} · {topo_cn} · {path} · {ratio}"
-        short_label = f"{tag}{ver} ({topo_cn}/{first.access_path or '-'})"
+        label = f"{tag}{ver} · {topo_cn} · {route_part}{algo_suffix} · {ratio}"
+        short_label = f"{tag}{ver} ({topo_cn}/{route_part}{algo_suffix})"
 
         p90_vals = [p.p90_ttft for p in pts_sorted if p.p90_ttft is not None]
         tp_vals = [p.throughput for p in pts_sorted if p.throughput is not None]
@@ -191,18 +508,21 @@ def build_series_list(records: list[PerfRecord]) -> list[PerfSeries]:
                 series_key=series_key,
                 label=label,
                 short_label=short_label,
-                execution_id=first.execution_id,
                 run_id=first.run_id,
                 testcase_id=first.testcase_id,
                 baseline=first.baseline,
                 version=first.version,
-                date_version=first.date_version,
+                build_info=first.build_info,
+                deploy_mode=first.deploy_mode,
                 node_count=first.node_count,
                 topology=first.topology,
-                product_type=first.product_type,
                 access_path=first.access_path,
                 router_type=first.router_type,
+                router_algorithm=first.router_algorithm,
                 token_ratio=first.token_ratio,
+                input_tokens=first.input_tokens,
+                output_tokens=first.output_tokens,
+                test_mode=first.test_mode,
                 hw_info_id=first.hw_info_id,
                 model=first.model,
                 engine=first.engine,
@@ -223,6 +543,7 @@ def build_series_list(records: list[PerfRecord]) -> list[PerfSeries]:
         key=lambda s: (
             not s.baseline,
             s.node_count,
+            s.input_tokens if s.input_tokens is not None else 10**9,
             -(s.run_started_at.timestamp() if isinstance(s.run_started_at, datetime) else 0.0),
             s.series_key,
         )
@@ -230,53 +551,114 @@ def build_series_list(records: list[PerfRecord]) -> list[PerfSeries]:
     return series_list
 
 
-def build_run_summaries(records: list[PerfRecord]) -> RunListResponse:
-    grouped: dict[str, list[PerfRecord]] = defaultdict(list)
+def _build_capacity_summary(recs: list[PerfRecord]) -> list[CapacitySummaryItem]:
+    gw_recs = [r for r in recs if r.access_path == "gateway"]
+    target_recs = gw_recs if gw_recs else recs
+
+    by_ratio: dict[str, list[PerfRecord]] = defaultdict(list)
+    for r in target_recs:
+        by_ratio[r.token_ratio or "默认"].append(r)
+
+    items: list[CapacitySummaryItem] = []
+    for ratio in sorted(by_ratio.keys(), key=token_ratio_sort_key):
+        group = by_ratio[ratio]
+        passed = [r for r in group if r.slo_passed is True]
+        max_pass_c = max((r.concurrency for r in passed), default=None)
+        max_tested_c = max((r.concurrency for r in group), default=None)
+        at_max = (
+            [r for r in passed if r.concurrency == max_pass_c] if max_pass_c is not None else []
+        )
+        p90_at_max = min((r.p90_ttft for r in at_max if r.p90_ttft is not None), default=None)
+        tp_vals = [r.throughput for r in group if r.throughput is not None]
+        first = group[0]
+        items.append(
+            CapacitySummaryItem(
+                token_ratio=ratio,
+                input_tokens=first.input_tokens,
+                output_tokens=first.output_tokens,
+                max_pass_concurrency=max_pass_c,
+                max_tested_concurrency=max_tested_c,
+                p90_ttft_at_max=round(p90_at_max, 2) if p90_at_max is not None else None,
+                best_throughput=round(max(tp_vals), 2) if tp_vals else None,
+            )
+        )
+    return items
+
+
+def build_run_summaries(
+    run_docs: list[dict[str, Any]],
+    records: list[PerfRecord],
+    *,
+    preserve_order: bool = False,
+    total: int | None = None,
+    page: int = 1,
+    page_size: int | None = None,
+    stats: RunListStats | None = None,
+    baseline_versions: list[str] | None = None,
+    available_versions: list[str] | None = None,
+    available_test_modes: list[str] | None = None,
+) -> RunListResponse:
+    recs_by_run: dict[str, list[PerfRecord]] = defaultdict(list)
     for rec in records:
-        key = rec.run_id or rec.execution_id
-        grouped[key].append(rec)
+        recs_by_run[rec.run_id].append(rec)
 
     runs: list[RunSummary] = []
     baseline_versions_set: set[str] = set()
+    all_versions_set: set[str] = set()
+    all_modes_set: set[str] = set()
 
-    for run_id, recs in grouped.items():
-        series_in_run = build_series_list(recs)
-        versions = sorted({r.version for r in recs if r.version})
-        date_versions = sorted({r.date_version for r in recs if r.date_version}, reverse=True)
-        node_counts = sorted({r.node_count for r in recs})
-        topologies = sorted({r.topology for r in recs})
-        testcase_ids = sorted({r.testcase_id for r in recs})
-        models = sorted({r.model for r in recs if r.model})
-        access_paths = sorted({r.access_path for r in recs if r.access_path})
-        router_types = sorted({r.router_type for r in recs if r.router_type})
-        token_ratios = sorted({r.token_ratio for r in recs if r.token_ratio})
-        concurrencies = sorted({r.concurrency for r in recs})
-        is_baseline = any(r.baseline for r in recs)
+    for rdoc in run_docs:
+        run_id = str(rdoc.get("run_id") or "")
+        recs = recs_by_run.get(run_id, [])
+        series_in_run = build_series_list(recs) if recs else []
+        build_info = parse_build_info(rdoc.get("build_info"))
+        deploy_mode = str(rdoc.get("deploy_mode") or "single")
+        is_baseline = bool(rdoc.get("is_baseline", False))
+        test_mode = str(rdoc.get("test_mode") or "step_steady")
+        if build_info.version:
+            all_versions_set.add(build_info.version)
+            if is_baseline:
+                baseline_versions_set.add(build_info.version)
+        all_modes_set.add(test_mode)
 
-        for r in recs:
-            if r.baseline and r.version:
-                baseline_versions_set.add(r.version)
+        env = parse_run_env(rdoc.get("env"))
+        slo = parse_run_slo_policy(rdoc.get("slo"))
 
         p90_vals = [r.p90_ttft for r in recs if r.p90_ttft is not None]
         tp_vals = [r.throughput for r in recs if r.throughput is not None]
-        started_vals = [r.run_started_at for r in recs if isinstance(r.run_started_at, datetime)]
+        models = sorted({m for m in [env.software.get("model"), *(r.model for r in recs)] if m})
+
+        started_at = rdoc.get("started_at")
+        finished_at = rdoc.get("finished_at")
+        duration_s: float | None = None
+        if isinstance(started_at, datetime) and isinstance(finished_at, datetime):
+            delta = (finished_at - started_at).total_seconds()
+            if delta >= 0:
+                duration_s = round(delta, 1)
 
         runs.append(
             RunSummary(
                 run_id=run_id,
-                versions=versions,
-                primary_version=versions[-1] if versions else None,
-                date_versions=date_versions,
-                primary_date_version=date_versions[0] if date_versions else None,
+                build_info=build_info,
+                primary_version=build_info.version,
+                deploy_mode=deploy_mode,
+                node_count=3 if deploy_mode == "cluster" else 1,
                 baseline=is_baseline,
-                topologies=topologies,
-                node_counts=node_counts,
-                testcase_ids=testcase_ids,
+                test_mode=test_mode,
+                mode_config=dict(rdoc.get("mode_config") or {}),
+                env=env,
+                slo=slo,
+                testcase_ids=sorted({r.testcase_id for r in recs}),
                 models=models,
-                access_paths=access_paths,
-                router_types=router_types,
-                token_ratios=token_ratios,
-                concurrencies=concurrencies,
+                access_paths=sorted({r.access_path for r in recs if r.access_path}),
+                router_types=sorted({r.router_type for r in recs if r.router_type}),
+                router_algorithms=sorted({r.router_algorithm for r in recs if r.router_algorithm}),
+                token_ratios=sorted(
+                    {r.token_ratio for r in recs if r.token_ratio},
+                    key=token_ratio_sort_key,
+                ),
+                concurrencies=sorted({r.concurrency for r in recs}),
+                capacity_summary=_build_capacity_summary(recs) if recs else [],
                 record_count=len(recs),
                 series_count=len(series_in_run),
                 slo_pass_count=sum(1 for r in recs if r.slo_passed is True),
@@ -284,26 +666,61 @@ def build_run_summaries(records: list[PerfRecord]) -> RunListResponse:
                 best_p90_ttft=round(min(p90_vals), 2) if p90_vals else None,
                 max_throughput=round(max(tp_vals), 2) if tp_vals else None,
                 total_errors=sum(r.error_count for r in recs),
-                run_started_at=max(started_vals) if started_vals else None,
+                run_started_at=started_at,
+                run_finished_at=finished_at,
+                duration_s=duration_s,
                 series_keys=[s.series_key for s in series_in_run],
             )
         )
 
-    runs.sort(
-        key=lambda r: (
-            -(r.run_started_at.timestamp() if isinstance(r.run_started_at, datetime) else 0.0),
-            r.primary_date_version or "",
-            r.run_id,
+    if not preserve_order:
+        runs.sort(
+            key=lambda r: (
+                -(r.run_started_at.timestamp() if isinstance(r.run_started_at, datetime) else 0.0),
+                r.run_id,
+            )
         )
+
+    effective_total = len(runs) if total is None else total
+    effective_page_size = (
+        max(1, page_size) if page_size is not None else max(1, effective_total)
     )
-    baseline_versions = sorted(baseline_versions_set, reverse=True)
-    return RunListResponse(runs=runs, baseline_versions=baseline_versions)
+    total_pages = max(1, math.ceil(effective_total / effective_page_size))
+    effective_stats = stats or RunListStats(
+        total_runs=len(runs),
+        baseline_count=sum(1 for r in runs if r.baseline),
+        single_count=sum(1 for r in runs if r.deploy_mode != "cluster"),
+        cluster_count=sum(1 for r in runs if r.deploy_mode == "cluster"),
+    )
+
+    return RunListResponse(
+        runs=runs,
+        total=effective_total,
+        page=max(1, page),
+        page_size=effective_page_size,
+        total_pages=total_pages,
+        baseline_versions=(
+            baseline_versions
+            if baseline_versions is not None
+            else sorted(baseline_versions_set, reverse=True)
+        ),
+        available_versions=(
+            available_versions
+            if available_versions is not None
+            else sorted(all_versions_set, reverse=True)
+        ),
+        available_test_modes=(
+            available_test_modes
+            if available_test_modes is not None
+            else sorted(all_modes_set)
+        ),
+        stats=effective_stats,
+    )
 
 
 def compute_summary(records: list[PerfRecord], series: list[PerfSeries]) -> RecordsSummary:
     if not records:
         return RecordsSummary()
-
     slo_evaluated = [r for r in records if r.slo_passed is not None]
     slo_pass_count = sum(1 for r in slo_evaluated if r.slo_passed is True)
     slo_fail_count = sum(1 for r in slo_evaluated if r.slo_passed is False)
@@ -328,15 +745,7 @@ def compute_summary(records: list[PerfRecord], series: list[PerfSeries]) -> Reco
     )
 
 
-def build_records_response(
-    scope: DataScope,
-    raw_docs: list[dict[str, Any]],
-    *,
-    slo_status: str | None = None,
-    has_errors: bool | None = None,
-) -> RecordsResponse:
-    records = [normalize_record(d) for d in raw_docs]
-    records = apply_post_filters(records, slo_status=slo_status, has_errors=has_errors)
+def build_records_response(scope: DataScope, records: list[PerfRecord]) -> RecordsResponse:
     series = build_series_list(records)
     summary = compute_summary(records, series)
     return RecordsResponse(
@@ -351,43 +760,65 @@ def build_records_response(
 def build_facets_response(
     scope: DataScope,
     scope_counts: dict[str, int],
-    raw_facet: dict[str, Any],
+    records: list[PerfRecord],
 ) -> FilterFacetsResponse:
-    def _str_list(key: str) -> list[str]:
-        vals = [item["_id"] for item in raw_facet.get(key, []) if item.get("_id") is not None]
-        return sorted({str(v) for v in vals})
-
-    def _int_list(key: str) -> list[int]:
-        vals = [
-            int(item["_id"])
-            for item in raw_facet.get(key, [])
-            if item.get("_id") is not None and _as_int(item["_id"]) is not None
-        ]
-        return sorted(set(vals))
-
-    bounds_list = raw_facet.get("bounds") or []
-    bounds = bounds_list[0] if bounds_list else {}
-
+    concs = sorted({r.concurrency for r in records})
+    dates = [r.run_started_at for r in records if isinstance(r.run_started_at, datetime)]
     return FilterFacetsResponse(
         scope=scope,
         scope_counts=scope_counts,
-        versions=_str_list("versions"),
-        date_versions=_str_list("date_versions"),
-        access_paths=_str_list("access_paths"),
-        router_types=_str_list("router_types"),
-        token_ratios=_str_list("token_ratios"),
-        product_types=_str_list("product_types"),
-        testcase_ids=_str_list("testcase_ids"),
-        hw_info_ids=_str_list("hw_info_ids"),
-        models=_str_list("models"),
-        engines=_str_list("engines"),
-        run_ids=_str_list("run_ids"),
-        concurrencies=_int_list("concurrencies"),
-        node_counts=_int_list("node_counts"),
-        concurrency_min=_as_int(bounds.get("concurrency_min")),
-        concurrency_max=_as_int(bounds.get("concurrency_max")),
-        date_min=bounds.get("date_min"),
-        date_max=bounds.get("date_max"),
+        versions=sorted({r.version for r in records if r.version}),
+        access_paths=sorted({r.access_path for r in records if r.access_path}),
+        router_types=sorted({r.router_type for r in records if r.router_type}),
+        router_algorithms=sorted({r.router_algorithm for r in records if r.router_algorithm}),
+        token_ratios=sorted(
+            {r.token_ratio for r in records if r.token_ratio},
+            key=token_ratio_sort_key,
+        ),
+        test_modes=sorted({r.test_mode for r in records if r.test_mode}) or ["step_steady"],
+        testcase_ids=sorted({r.testcase_id for r in records}),
+        hw_info_ids=sorted({r.hw_info_id for r in records if r.hw_info_id}),
+        models=sorted({r.model for r in records if r.model}),
+        engines=sorted({r.engine for r in records if r.engine}),
+        run_ids=sorted({r.run_id for r in records}),
+        concurrencies=concs,
+        deploy_modes=sorted({r.deploy_mode for r in records}),
+        concurrency_min=min(concs) if concs else None,
+        concurrency_max=max(concs) if concs else None,
+        date_min=min(dates) if dates else None,
+        date_max=max(dates) if dates else None,
+    )
+
+
+def build_benchmark_detail_response(
+    bm_doc: dict[str, Any] | None,
+    *,
+    benchmark_id: str,
+    trace_storage_dir: str,
+) -> BenchmarkDetailResponse:
+    if bm_doc is None:
+        return BenchmarkDetailResponse(
+            benchmark_id=benchmark_id,
+            run_id="",
+            testcase_id="",
+            concurrency=0,
+            has_detail=False,
+        )
+
+    workload = bm_doc.get("workload") or {}
+    time_buckets = [TimeBucketPoint.model_validate(b) for b in (bm_doc.get("time_buckets") or [])]
+    by_node = [NodeBalanceStat.model_validate(n) for n in (bm_doc.get("by_node") or [])]
+    trace_file = _parse_trace_file(bm_doc.get("trace_file"), trace_storage_dir)
+
+    return BenchmarkDetailResponse(
+        benchmark_id=str(bm_doc.get("benchmark_id") or benchmark_id),
+        run_id=str(bm_doc.get("run_id") or ""),
+        testcase_id=str(bm_doc.get("testcase_id") or ""),
+        concurrency=_as_int(workload.get("concurrency")) or 0,
+        has_detail=bool(time_buckets or by_node or trace_file),
+        time_buckets=time_buckets,
+        by_node=by_node,
+        trace_file=trace_file,
     )
 
 
@@ -396,27 +827,33 @@ def build_compare_presets(series: list[PerfSeries]) -> list[ComparePreset]:
     baselines = [s for s in series if s.baseline]
     non_baselines = [s for s in series if not s.baseline]
 
-    # 1. Baseline vs non-baseline with same testcase_id and topology
+    ver_count = 0
     for base in baselines:
         same_case_targets = [
             t
             for t in non_baselines
-            if t.testcase_id == base.testcase_id and t.node_count == base.node_count
+            if t.testcase_id == base.testcase_id and t.deploy_mode == base.deploy_mode
         ]
         if same_case_targets:
-            topo_label = "单机" if base.node_count == 1 else f"{base.node_count}节点集群"
-            target_vers = "/".join(t.version or t.execution_id for t in same_case_targets[:3])
+            topo_label = "单节点" if base.deploy_mode == "single" else "3节点集群"
+            target_vers = "/".join(t.version or t.run_id for t in same_case_targets[:3])
             presets.append(
                 ComparePreset(
-                    id=f"ver-{base.execution_id}",
-                    title=f"{topo_label}版本迭代：{base.version} 基线 vs {target_vers}",
+                    id=f"ver-{base.series_key}",
+                    title=(
+                        f"{topo_label}版本迭代：{base.version} 基线 vs {target_vers}"
+                        f"（{base.token_ratio or '-'}）"
+                    ),
                     description=f"同用例 {base.testcase_id} 下对比新版本相对基线的延迟与吞吐变化",
                     baseline_key=base.series_key,
                     target_keys=[t.series_key for t in same_case_targets[:3]],
                 )
             )
+            ver_count += 1
+            if ver_count >= 4:
+                break
 
-    # 2. Gateway vs Direct on same version & node_count
+    gw_count = 0
     direct_series = [s for s in series if s.access_path == "direct"]
     for d in direct_series:
         gw_matches = [
@@ -424,27 +861,35 @@ def build_compare_presets(series: list[PerfSeries]) -> list[ComparePreset]:
             for g in series
             if g.access_path == "gateway"
             and g.version == d.version
-            and g.node_count == d.node_count
+            and g.deploy_mode == d.deploy_mode
             and g.token_ratio == d.token_ratio
         ]
         if gw_matches:
+            topo_label = "单节点" if d.deploy_mode == "single" else "3节点集群"
             presets.append(
                 ComparePreset(
-                    id=f"gw-overhead-{d.execution_id}",
-                    title=f"网关开销评估：{d.version} Direct 直连 vs Gateway",
-                    description="同版本同硬件下，评估 Gateway 路由层引入的 TTFT 额外延迟与吞吐损耗",
+                    id=f"gw-overhead-{d.series_key}",
+                    title=(
+                        f"网关开销评估：{d.version} {topo_label} "
+                        f"{d.token_ratio or '-'} 直连 vs 网关"
+                    ),
+                    description=(
+                        "同版本同环境下，评估 ACG 不同路由及算法引入的 TTFT 额外延迟与吞吐变化"
+                    ),
                     baseline_key=d.series_key,
-                    target_keys=[g.series_key for g in gw_matches[:2]],
+                    target_keys=[g.series_key for g in gw_matches[:3]],
                 )
             )
+            gw_count += 1
+            if gw_count >= 3:
+                break
 
-    # 3. Baseline vs Baseline (cross-baseline comparison)
     if len(baselines) >= 2:
         presets.append(
             ComparePreset(
                 id="cross-baseline",
-                title="跨基线对比：单机基线 vs 集群基线",
-                description="对比不同拓扑基线在重叠与各自并发区间上的延迟、吞吐与 SLO 表现",
+                title="跨基线对比：单节点基线 vs 3节点集群基线",
+                description="对比不同部署形态基线在重叠与各自并发区间上的延迟、吞吐与 SLO 表现",
                 baseline_key=baselines[0].series_key,
                 target_keys=[b.series_key for b in baselines[1:4]],
             )

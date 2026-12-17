@@ -1,10 +1,10 @@
 export const SERIES_PALETTE = [
-  '#0e5cad', // Blueprint Cobalt (Baseline A)
+  '#1a4be0', // Primary Cobalt (Baseline A)
   '#d97706', // Amber Ochre (Target B)
   '#0d9488', // Telemetry Teal (Target C)
-  '#7c3aed', // Instrument Violet (Target D)
-  '#be123c', // Crimson
-  '#0369a1', // Deep Cyan
+  '#be123c', // Signal Rose (Target D)
+  '#0284c7', // Steel Sky
+  '#475569', // Neutral Slate
 ] as const
 
 export function formatMs(val: number | null | undefined): string {
@@ -39,10 +39,42 @@ export function formatMemGb(mb: number | null | undefined): string {
   return `${(mb / 1024).toFixed(1)} GB`
 }
 
+export function formatBandwidthGbps(mbps: number | null | undefined): string {
+  if (mbps === null || mbps === undefined || Number.isNaN(mbps)) return '—'
+  return `${(mbps / 1000).toFixed(2)} Gbps`
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function formatBuildTime(raw: string | null | undefined): string {
+  if (!raw) return '—'
+  const cleaned = raw.trim()
+  if (/^\d{14}$/.test(cleaned)) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4, 6)}-${cleaned.slice(6, 8)} ${cleaned.slice(8, 10)}:${cleaned.slice(10, 12)}`
+  }
+  if (/^\d{8}$/.test(cleaned)) {
+    return `${cleaned.slice(0, 4)}-${cleaned.slice(4, 6)}-${cleaned.slice(6, 8)}`
+  }
+  return cleaned
+}
+
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || Number.isNaN(seconds) || seconds < 0) return '—'
+  const totalSec = Math.round(seconds)
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  if (h > 0) {
+    return m > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${h}h`
+  }
+  if (m > 0) {
+    return s > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${m}m`
+  }
+  return `${s}s`
 }

@@ -2,10 +2,46 @@ import { readonly, shallowRef } from 'vue'
 import { fetchHealth, fetchPlatformInfo } from '@/core/api/platformApi'
 import type { HealthResponse, PlatformInfoResponse } from '@/shared/types/platform'
 
+export type ThemeMode = 'light' | 'dark'
+
+const THEME_STORAGE_KEY = 'perf-platform-theme'
+const SIDEBAR_STORAGE_KEY = 'perf-platform-sidebar-collapsed'
+
+function readInitialTheme(): ThemeMode {
+  if (typeof window === 'undefined') return 'light'
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY)
+    return saved === 'dark' ? 'dark' : 'light'
+  } catch {
+    return 'light'
+  }
+}
+
+function readInitialSidebar(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function applyThemeToDom(mode: ThemeMode): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.setAttribute('data-theme', mode)
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) {
+    meta.setAttribute('content', mode === 'dark' ? '#0b0e14' : '#f4f4f5')
+  }
+}
+
 const health = shallowRef<HealthResponse | null>(null)
 const platformInfo = shallowRef<PlatformInfoResponse | null>(null)
 const loading = shallowRef(false)
-const sidebarCollapsed = shallowRef(false)
+const theme = shallowRef<ThemeMode>(readInitialTheme())
+const sidebarCollapsed = shallowRef<boolean>(readInitialSidebar())
+
+applyThemeToDom(theme.value)
 
 async function refreshPlatformState(): Promise<void> {
   loading.value = true
@@ -23,6 +59,25 @@ async function refreshPlatformState(): Promise<void> {
 
 function toggleSidebar(): void {
   sidebarCollapsed.value = !sidebarCollapsed.value
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed.value ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function setTheme(next: ThemeMode): void {
+  theme.value = next
+  applyThemeToDom(next)
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, next)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function toggleTheme(): void {
+  setTheme(theme.value === 'light' ? 'dark' : 'light')
 }
 
 export function usePlatformStore() {
@@ -30,8 +85,11 @@ export function usePlatformStore() {
     health: readonly(health),
     platformInfo: readonly(platformInfo),
     loading: readonly(loading),
+    theme: readonly(theme),
     sidebarCollapsed: readonly(sidebarCollapsed),
     refreshPlatformState,
     toggleSidebar,
+    setTheme,
+    toggleTheme,
   }
 }

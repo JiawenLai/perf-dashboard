@@ -15,6 +15,9 @@ services:
       MONGO_URI: ${MONGO_URI:-mongodb://admin:change_me_123@mongo:27017/perf_db?authSource=admin}
       MONGO_DB: ${MONGO_DB:-perf_db}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      TRACE_STORAGE_DIR: ${TRACE_STORAGE_CONTAINER_DIR:-/app/data/traces}
+    volumes:
+      - ${TRACE_STORAGE_DIR:-./data/traces}:/app/data/traces
     extra_hosts:
       # 便于 Linux 容器通过 host.docker.internal 访问宿主机上的 MongoDB
       - "host.docker.internal:host-gateway"

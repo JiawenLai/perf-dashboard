@@ -1,4 +1,4 @@
-// MongoDB 初始化脚本：创建 perf_latency 集合、4 个内置视图及 6 个索引（幂等可执行）
+// MongoDB 初始化脚本：创建 perf_runs、perf_benchmarks 两张核心集合及 5 个索引（幂等可执行）
 // 用法：
 //   1. 自动执行：Docker Compose 启用 local-mongo profile 时挂载至 /docker-entrypoint-initdb.d/
 //   2. 手动执行：mongosh "<MONGO_URI>" deploy/mongo-init.js
@@ -7,58 +7,46 @@ const targetDb = db.getSiblingDB("perf_db");
 
 const existingNames = new Set(targetDb.getCollectionNames());
 
-if (!existingNames.has("perf_latency")) {
-  targetDb.createCollection("perf_latency");
+if (!existingNames.has("perf_runs")) {
+  targetDb.createCollection("perf_runs");
 }
 
-const views = [
-  {
-    name: "table_acg_single_instance_latency",
-    pipeline: [{ $match: { node_count: 1 } }],
-  },
-  {
-    name: "table_acg_cluster_instance_latency",
-    pipeline: [{ $match: { node_count: { $gt: 1 } } }],
-  },
-  {
-    name: "table_acg_single_instance_latency_baseline",
-    pipeline: [{ $match: { node_count: 1, baseline: true } }],
-  },
-  {
-    name: "table_acg_cluster_instance_latency_baseline",
-    pipeline: [{ $match: { node_count: { $gt: 1 }, baseline: true } }],
-  },
-];
-
-for (const v of views) {
-  if (!existingNames.has(v.name)) {
-    targetDb.createView(v.name, "perf_latency", v.pipeline);
-  }
+if (!existingNames.has("perf_benchmarks")) {
+  targetDb.createCollection("perf_benchmarks");
 }
 
-targetDb.perf_latency.createIndex(
-  { execution_id: 1, testcaseID: 1, concurrency: 1 },
-  { name: "uniq_exec_case_conc", unique: true }
+// perf_runs 索引（3 个）
+targetDb.perf_runs.createIndex(
+  { run_id: 1 },
+  { name: "uniq_run_id", unique: true }
 );
-targetDb.perf_latency.createIndex(
-  { run_id: 1, concurrency: 1 },
-  { name: "idx_run_conc" }
+targetDb.perf_runs.createIndex(
+  { "build_info.version": 1, deploy_mode: 1, is_baseline: 1 },
+  { name: "idx_run_version_mode_baseline" }
 );
-targetDb.perf_latency.createIndex(
-  { hw_info_id: 1, testcaseID: 1, node_count: 1, concurrency: 1, run_started_at: -1 },
-  { name: "idx_baseline", partialFilterExpression: { baseline: true } }
-);
-targetDb.perf_latency.createIndex(
-  { testcaseID: 1, node_count: 1, P90_TTFT: 1 },
-  { name: "idx_slo_ttft" }
-);
-targetDb.perf_latency.createIndex(
-  { hw_info_id: 1, testcaseID: 1, run_started_at: -1 },
-  { name: "idx_env_trend" }
-);
-targetDb.perf_latency.createIndex(
-  { run_started_at: -1 },
+targetDb.perf_runs.createIndex(
+  { started_at: -1 },
   { name: "idx_run_started_at" }
 );
 
-print("perf_db initialized: perf_latency + 4 views + 6 indexes ready.");
+// perf_benchmarks 索引（3 个）
+targetDb.perf_benchmarks.createIndex(
+  { benchmark_id: 1 },
+  { name: "uniq_benchmark_id", unique: true }
+);
+targetDb.perf_benchmarks.createIndex(
+  { run_id: 1, testcase_id: 1, "workload.concurrency": 1 },
+  { name: "uniq_run_case_conc", unique: true }
+);
+targetDb.perf_benchmarks.createIndex(
+  {
+    run_id: 1,
+    "routing.router_type": 1,
+    "routing.algorithm": 1,
+    "workload.input_tokens": 1,
+    "workload.concurrency": 1,
+  },
+  { name: "idx_run_matrix" }
+);
+
+print("perf_db initialized: perf_runs + perf_benchmarks + 6 indexes ready.");

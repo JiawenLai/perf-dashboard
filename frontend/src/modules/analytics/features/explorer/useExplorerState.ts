@@ -23,6 +23,7 @@ export function createDefaultFilters(): ExplorerFilterState {
     versions: [],
     accessPaths: [],
     routerTypes: [],
+    routerAlgorithms: [],
     tokenRatios: [],
     productTypes: [],
     testcaseIds: [],
@@ -90,7 +91,7 @@ export function useExplorerState(initialRunId?: string) {
   async function loadRuns() {
     loadingRuns.value = true
     try {
-      const res = await fetchRuns(false)
+      const res = await fetchRuns({ includeStats: false })
       runs.value = res.runs
       if (initialRunId && res.runs.some((r) => r.run_id === initialRunId)) {
         selectedRunId.value = initialRunId
@@ -107,7 +108,7 @@ export function useExplorerState(initialRunId?: string) {
   }
 
   async function refreshRuns() {
-    const res = await fetchRuns(false)
+    const res = await fetchRuns({ includeStats: false })
     runs.value = res.runs
     refreshTick.value += 1
   }
@@ -117,6 +118,7 @@ export function useExplorerState(initialRunId?: string) {
     filters.runIds = runId ? [runId] : []
     filters.accessPaths = []
     filters.routerTypes = []
+    filters.routerAlgorithms = []
     filters.tokenRatios = []
     filters.testcaseIds = []
   }
@@ -265,6 +267,7 @@ export function useExplorerState(initialRunId?: string) {
     pushArray('版本', filters.versions, (v) => (filters.versions = v))
     pushArray('接入', filters.accessPaths, (v) => (filters.accessPaths = v))
     pushArray('路由', filters.routerTypes, (v) => (filters.routerTypes = v))
+    pushArray('算法', filters.routerAlgorithms, (v) => (filters.routerAlgorithms = v))
     pushArray('输入输出', filters.tokenRatios, (v) => (filters.tokenRatios = v))
     pushArray('产品', filters.productTypes, (v) => (filters.productTypes = v))
     pushArray('模型', filters.models, (v) => (filters.models = v))

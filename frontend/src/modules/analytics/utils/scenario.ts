@@ -16,33 +16,33 @@ const SCENARIO_META: Record<ScenarioType, ScenarioBadgeMeta> = {
     type: 'direct',
     label: '直连 Mock',
     shortLabel: '直连',
-    bg: '#e6f7f5',
-    color: '#0f766e',
-    border: '#99f6e4',
+    bg: 'var(--accent-teal-soft)',
+    color: 'var(--accent-teal)',
+    border: 'var(--accent-teal)',
   },
   aggregate: {
     type: 'aggregate',
     label: '聚合路由',
     shortLabel: '聚合',
-    bg: '#eaf2fc',
-    color: '#0e5cad',
-    border: '#bfdbfe',
+    bg: 'var(--accent-cobalt-soft)',
+    color: 'var(--accent-cobalt)',
+    border: 'var(--accent-cobalt)',
   },
   semantic: {
     type: 'semantic',
     label: '语义路由',
     shortLabel: '语义',
-    bg: '#f3e8ff',
-    color: '#6d28d9',
-    border: '#ddd6fe',
+    bg: 'var(--accent-amber-soft)',
+    color: 'var(--accent-amber)',
+    border: 'var(--accent-amber)',
   },
   other: {
     type: 'other',
     label: '其他类型',
     shortLabel: '其他',
-    bg: '#f1f5f9',
-    color: '#475569',
-    border: '#cbd5e1',
+    bg: 'var(--bg-muted)',
+    color: 'var(--ink-secondary)',
+    border: 'var(--border-strong)',
   },
 }
 
@@ -91,47 +91,103 @@ export function detectRunScenarioTypes(run: RunSummary): Array<Exclude<ScenarioT
 }
 
 export function formatTopologyCn(nodeCount: number): string {
-  return nodeCount === 1 ? '单机' : `${nodeCount}节点集群`
+  return nodeCount === 1 ? '单节点' : `${nodeCount}节点集群`
+}
+
+export function formatDeployModeCn(deployMode?: string | null): string {
+  return deployMode === 'cluster' ? '3节点集群' : '单节点'
 }
 
 export function formatRunTopologyCn(run: RunSummary): string {
-  if (run.node_counts.length === 1) {
-    return formatTopologyCn(run.node_counts[0])
-  }
-  return '混合拓扑'
+  return formatDeployModeCn(run.deploy_mode)
+}
+
+function parseTokenPart(raw: string): number | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([kKmM])?\s*$/.exec(raw)
+  if (!m) return null
+  const num = Number(m[1])
+  const unit = (m[2] ?? '').toLowerCase()
+  if (unit === 'k') return Math.round(num * 1024)
+  if (unit === 'm') return Math.round(num * 1024 * 1024)
+  return Math.round(num)
+}
+
+export function parseTokenRatio(ratio?: string | null): { input: number | null; output: number | null } {
+  if (!ratio || !ratio.includes(':')) return { input: null, output: null }
+  const [l, r] = ratio.split(':', 2)
+  return { input: parseTokenPart(l), output: parseTokenPart(r) }
+}
+
+export function compareTokenRatios(a?: string | null, b?: string | null): number {
+  const pa = parseTokenRatio(a)
+  const pb = parseTokenRatio(b)
+  const ia = pa.input ?? Number.MAX_SAFE_INTEGER
+  const ib = pb.input ?? Number.MAX_SAFE_INTEGER
+  if (ia !== ib) return ia - ib
+  const oa = pa.output ?? Number.MAX_SAFE_INTEGER
+  const ob = pb.output ?? Number.MAX_SAFE_INTEGER
+  if (oa !== ob) return oa - ob
+  return String(a ?? '').localeCompare(String(b ?? ''))
+}
+
+export function formatTestModeCn(mode?: string | null): string {
+  if (!mode || mode === 'step_steady') return '爬坡+稳态'
+  if (mode === 'open_loop_rps') return '开放到达率(RPS)'
+  if (mode === 'mixed_workload') return '长短混合负载'
+  if (mode === 'spike') return '突发脉冲'
+  if (mode === 'soak') return '长稳耐力'
+  if (mode === 'chaos') return '异常混沌'
+  if (mode === 'binary_search') return '二分寻优'
+  return mode
+}
+
+export function formatRouteWithAlgo(
+  accessPath?: string | null,
+  routerType?: string | null,
+  routerAlgorithm?: string | null,
+): string {
+  const meta = getScenarioMeta(accessPath, routerType)
+  if (meta.type === 'direct' || !routerAlgorithm) return meta.label
+  return `${meta.label} · ${routerAlgorithm}`
 }
 
 /**
- * Concise scenario label for chips/tables, e.g. "语义路由 · 1024:512"
+ * Concise scenario label for chips/tables, e.g. "聚合路由 · least_conn · 300K:1K"
  */
 export function formatScenarioShort(
-  item: Pick<PerfSeries, 'access_path' | 'router_type' | 'token_ratio' | 'testcase_id'>,
+  item: Pick<PerfSeries, 'access_path' | 'router_type' | 'router_algorithm' | 'token_ratio' | 'testcase_id'>,
 ): string {
-  const meta = getScenarioMeta(item.access_path, item.router_type)
-  const parts = [meta.label]
+  const parts = [formatRouteWithAlgo(item.access_path, item.router_type, item.router_algorithm)]
   if (item.token_ratio) parts.push(item.token_ratio)
   return parts.join(' · ')
 }
 
 /**
- * Human-friendly series label for compare headers/charts, e.g. "v1.1.0 单机 · 语义路由 1024:512"
+ * Human-friendly series label for compare headers/charts
  */
 export function formatSeriesDisplayName(
   s: Pick<
     PerfSeries,
-    'version' | 'node_count' | 'access_path' | 'router_type' | 'token_ratio' | 'baseline' | 'run_id'
+    | 'version'
+    | 'node_count'
+    | 'access_path'
+    | 'router_type'
+    | 'router_algorithm'
+    | 'token_ratio'
+    | 'baseline'
+    | 'run_id'
   >,
   includeRunId = false,
 ): string {
-  const meta = getScenarioMeta(s.access_path, s.router_type)
+  const routeLabel = formatRouteWithAlgo(s.access_path, s.router_type, s.router_algorithm)
   const ver = s.version ?? '-'
   const topo = formatTopologyCn(s.node_count)
   const ratio = s.token_ratio ? ` ${s.token_ratio}` : ''
   const tag = s.baseline ? ' [基线]' : ''
   if (includeRunId && s.run_id) {
-    return `${s.run_id} · ${meta.label}${ratio}`
+    return `${s.run_id} · ${routeLabel}${ratio}`
   }
-  return `${ver} ${topo} · ${meta.label}${ratio}${tag}`
+  return `${ver} ${topo} · ${routeLabel}${ratio}${tag}`
 }
 
 export interface GatewayOverheadItem {

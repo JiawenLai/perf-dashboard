@@ -6,8 +6,10 @@ import {
   Blocks,
   Database,
   Menu,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Sun,
   X,
 } from 'lucide-vue-next'
 import { collectNavGroups, getModuleById } from '@/core/registry'
@@ -15,8 +17,15 @@ import type { ModuleNavItem } from '@/core/registry/types'
 import { usePlatformStore } from '@/core/state/platformStore'
 
 const route = useRoute()
-const { health, platformInfo, sidebarCollapsed, refreshPlatformState, toggleSidebar } =
-  usePlatformStore()
+const {
+  health,
+  platformInfo,
+  theme,
+  sidebarCollapsed,
+  refreshPlatformState,
+  toggleSidebar,
+  toggleTheme,
+} = usePlatformStore()
 
 const mobileNavOpen = shallowRef(false)
 const navGroups = collectNavGroups()
@@ -50,40 +59,44 @@ onMounted(() => {
 
 <template>
   <div class="flex min-h-screen bench-grid-bg">
+    <a class="skip-link" href="#main-content">跳至主内容</a>
+
     <!-- Mobile Sidebar Backdrop -->
     <div
       v-if="mobileNavOpen"
-      class="fixed inset-0 z-40 bg-slate-900/35 backdrop-blur-[1px] lg:hidden"
+      class="fixed inset-0 z-40 bg-black/45 lg:hidden"
       @click="mobileNavOpen = false"
     />
 
-    <!-- Sidebar -->
+    <!-- Compact Collapsible Left Rail -->
     <aside
-      class="fixed inset-y-0 left-0 z-50 flex flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-all duration-200 lg:sticky lg:top-0 lg:h-screen"
+      class="fixed inset-y-0 left-0 z-50 flex flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-[width,transform] duration-200 lg:sticky lg:top-0 lg:h-screen"
       :class="[
-        sidebarCollapsed ? 'w-[68px]' : 'w-[232px]',
+        sidebarCollapsed ? 'w-[60px]' : 'w-[204px]',
         mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
       ]"
     >
       <!-- Brand -->
-      <div class="flex h-14 items-center justify-between border-b border-[var(--border-hairline)] px-3.5">
+      <div class="flex h-13 items-center justify-between border-b border-[var(--border-hairline)] px-3">
         <RouterLink to="/" class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--ink-primary)] text-white shadow-xs">
-            <Activity class="h-4 w-4" />
+          <div
+            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-sm)] bg-[var(--ink-primary)] text-[var(--bg-surface)]"
+          >
+            <Activity class="h-3.5 w-3.5" />
           </div>
           <div v-if="!sidebarCollapsed" class="min-w-0">
-            <div class="truncate font-display text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+            <div class="truncate font-display text-[13px] font-bold tracking-tight text-[var(--ink-primary)]">
               PERF//BENCH
             </div>
             <div class="truncate text-[10px] text-[var(--ink-muted)]">
-              性能测试与分析平台
+              ACG / LLM 性能平台
             </div>
           </div>
         </RouterLink>
 
         <button
           type="button"
-          class="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] lg:hidden"
+          class="rounded-[var(--r-sm)] p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] lg:hidden"
           aria-label="关闭导航"
           @click="mobileNavOpen = false"
         >
@@ -92,11 +105,11 @@ onMounted(() => {
       </div>
 
       <!-- Modular Navigation -->
-      <nav class="flex-1 space-y-5 overflow-y-auto px-2.5 py-4" aria-label="平台主导航">
-        <div v-for="group in navGroups" :key="group.id" class="space-y-1">
+      <nav class="flex-1 space-y-5 overflow-y-auto px-2 py-3.5" aria-label="平台主导航">
+        <div v-for="group in navGroups" :key="group.id" class="space-y-0.5">
           <div
             v-if="!sidebarCollapsed"
-            class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]"
+            class="px-2.5 pb-1.5 text-[11px] font-medium text-[var(--ink-muted)]"
           >
             {{ group.label }}
           </div>
@@ -105,19 +118,28 @@ onMounted(() => {
             :key="item.id"
             :to="item.to"
             :title="sidebarCollapsed ? item.label : undefined"
-            class="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium transition-all"
+            :aria-current="isNavItemActive(item) ? 'page' : undefined"
+            class="relative flex items-center gap-2.5 rounded-[var(--r-md)] px-2.5 py-2 text-[12.5px] font-medium transition-colors"
             :class="[
-              sidebarCollapsed ? 'justify-center' : '',
+              sidebarCollapsed ? 'justify-center px-0' : '',
               isNavItemActive(item)
-                ? 'bg-[var(--ink-primary)] text-white shadow-xs'
+                ? 'bg-[var(--bg-subtle)] font-semibold text-[var(--ink-primary)]'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
             ]"
           >
-            <component :is="item.icon" class="h-4 w-4 shrink-0" />
+            <span
+              v-if="isNavItemActive(item)"
+              class="absolute bottom-1.5 left-0 top-1.5 w-[2.5px] rounded-r bg-[var(--accent-cobalt)]"
+            />
+            <component
+              :is="item.icon"
+              class="h-4 w-4 shrink-0"
+              :class="isNavItemActive(item) ? 'text-[var(--accent-cobalt)]' : ''"
+            />
             <span v-if="!sidebarCollapsed" class="truncate">{{ item.label }}</span>
             <span
               v-if="!sidebarCollapsed && item.badge"
-              class="ml-auto rounded-md bg-white/15 px-1.5 py-0.5 font-mono-num text-[10px]"
+              class="ml-auto rounded-[var(--r-sm)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono-num text-[10px] text-[var(--ink-secondary)]"
             >
               {{ item.badge }}
             </span>
@@ -126,29 +148,32 @@ onMounted(() => {
       </nav>
 
       <!-- Sidebar Footer: Collapse Toggle -->
-      <div class="hidden border-t border-[var(--border-hairline)] p-2.5 lg:block">
+      <div class="hidden border-t border-[var(--border-hairline)] p-2 lg:block">
         <button
           type="button"
-          class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-          :class="sidebarCollapsed ? 'justify-center' : ''"
+          class="flex w-full items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+          :class="sidebarCollapsed ? 'justify-center px-0' : ''"
           :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           @click="toggleSidebar"
         >
           <PanelLeftOpen v-if="sidebarCollapsed" class="h-4 w-4" />
           <PanelLeftClose v-else class="h-4 w-4" />
-          <span v-if="!sidebarCollapsed">收起导航</span>
+          <span v-if="!sidebarCollapsed">收起侧边栏</span>
         </button>
       </div>
     </aside>
 
     <!-- Main Workspace Column -->
     <div class="flex min-w-0 flex-1 flex-col">
-      <header class="sticky top-0 z-30 border-b border-[var(--border-hairline)]/85 bg-[var(--bg-canvas)]/90 backdrop-blur-md">
-        <div class="mx-auto flex h-14 max-w-[1400px] items-center justify-between gap-3 px-4 sm:px-6">
-          <div class="flex min-w-0 items-center gap-3">
+      <!-- Opaque 1px Hairline Topbar (zero blur, fixed rhythm) -->
+      <header class="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]">
+        <div class="mx-auto flex h-13 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6">
+          <div class="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
-              class="rounded-lg border border-[var(--border-hairline)] bg-white p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] lg:hidden"
+              class="rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] lg:hidden"
+              :aria-expanded="mobileNavOpen"
               aria-label="打开导航"
               @click="mobileNavOpen = true"
             >
@@ -156,16 +181,16 @@ onMounted(() => {
             </button>
 
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5">
                 <span
                   v-if="currentModuleName && currentModuleName !== currentTitle"
                   class="hidden text-xs text-[var(--ink-muted)] sm:inline"
                 >
                   {{ currentModuleName }} /
                 </span>
-                <h1 class="truncate text-sm font-semibold text-[var(--ink-primary)]">
+                <span class="truncate text-[13.5px] font-semibold text-[var(--ink-primary)]">
                   {{ currentTitle }}
-                </h1>
+                </span>
               </div>
               <p v-if="currentSubtitle" class="hidden truncate text-[11px] text-[var(--ink-muted)] md:block">
                 {{ currentSubtitle }}
@@ -174,35 +199,51 @@ onMounted(() => {
           </div>
 
           <div class="flex shrink-0 items-center gap-2">
-            <!-- Loaded Modules Pill -->
+            <!-- Loaded Modules Link -->
             <RouterLink
               to="/platform"
-              class="hidden items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white px-3 py-1 font-mono-num text-[11px] text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
+              class="hidden items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono-num text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
             >
               <Blocks class="h-3 w-3 text-[var(--accent-cobalt)]" />
               <span>{{ platformInfo?.modules.length ?? 1 }} 模块</span>
             </RouterLink>
 
-            <!-- Compact DB Status -->
+            <!-- Compact DB Health Indicator -->
             <div
-              class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono-num text-[11px]"
-              :class="
-                health?.mongodb_connected
-                  ? 'border-[var(--status-pass)]/25 bg-white text-[var(--status-pass)]'
-                  : 'border-[var(--border-hairline)] bg-white text-[var(--ink-muted)]'
-              "
+              class="inline-flex items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono-num text-[11px] text-[var(--ink-secondary)]"
             >
-              <Database class="h-3 w-3" />
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                :style="{
+                  backgroundColor: health?.mongodb_connected
+                    ? 'var(--status-pass)'
+                    : 'var(--ink-muted)',
+                }"
+              />
+              <Database class="h-3 w-3 text-[var(--ink-muted)]" />
               <span v-if="health?.mongodb_connected">
-                {{ health.database }} · {{ health.counts.perf_latency ?? 0 }} 条
+                {{ health.counts.perf_runs ?? 0 }} 轮 · {{ health.counts.perf_benchmarks ?? 0 }} 点
               </span>
               <span v-else>连接中…</span>
             </div>
+
+            <!-- Light / Dark Theme Switch -->
+            <button
+              type="button"
+              class="btn-secondary h-7 px-2.5 text-[11px]"
+              :title="theme === 'light' ? '切换至暗色排障主题' : '切换至浅色精密主题'"
+              :aria-label="theme === 'light' ? '切换至暗色排障主题' : '切换至浅色精密主题'"
+              @click="toggleTheme"
+            >
+              <Moon v-if="theme === 'light'" class="h-3.5 w-3.5" />
+              <Sun v-else class="h-3.5 w-3.5" />
+              <span class="hidden sm:inline">{{ theme === 'light' ? '暗色' : '浅色' }}</span>
+            </button>
           </div>
         </div>
       </header>
 
-      <main class="mx-auto w-full max-w-[1400px] flex-1 px-4 py-5 sm:px-6">
+      <main id="main-content" class="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 sm:px-6">
         <RouterView />
       </main>
     </div>

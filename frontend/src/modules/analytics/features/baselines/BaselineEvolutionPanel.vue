@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import type { EChartsOption } from 'echarts'
+import { NSelect, type SelectOption } from 'naive-ui'
+import type { EChartsCoreOption } from 'echarts/core'
 import { TrendingUp } from 'lucide-vue-next'
 import DeltaPill from '@/shared/ui/DeltaPill.vue'
 import EChartCanvas from '@/shared/charts/EChartCanvas.vue'
 import SloBadge from '@/shared/ui/SloBadge.vue'
 import type { PerfRecord } from '@/modules/analytics/types/analytics'
+import { formatUs } from '@/modules/analytics/utils/acgLifecycle'
 import {
   formatMsExact,
   formatPercent,
@@ -13,9 +15,10 @@ import {
   SERIES_PALETTE,
 } from '@/shared/utils/format'
 import {
+  compareTokenRatios,
   detectScenarioType,
-  formatTopologyCn,
-  getScenarioMeta,
+  formatDeployModeCn,
+  formatRouteWithAlgo,
 } from '@/modules/analytics/utils/scenario'
 
 const { records } = defineProps<{
@@ -26,17 +29,27 @@ const emit = defineEmits<{
   selectRecord: [record: PerfRecord]
 }>()
 
-type MetricKey = 'p90_ttft' | 'throughput' | 'p90_e2el' | 'success_rate'
+type MetricKey =
+  | 'p90_acg_overhead_ms'
+  | 'p90_ttft'
+  | 'throughput'
+  | 'acg_req_p90'
+  | 'acg_resp_p90'
+  | 'p90_e2el'
+  | 'success_rate'
 
 const metricTabs: Array<{ key: MetricKey; label: string; unit: string }> = [
+  { key: 'p90_acg_overhead_ms', label: '过ACG总消耗(P90)', unit: 'ms' },
   { key: 'p90_ttft', label: 'P90 TTFT', unit: 'ms' },
   { key: 'throughput', label: '总吞吐', unit: 'tok/s' },
+  { key: 'acg_req_p90', label: '过ACG(I1-O0)', unit: 'ms' },
+  { key: 'acg_resp_p90', label: '回Perf(O3-I2)', unit: 'ms' },
   { key: 'p90_e2el', label: 'P90 E2EL', unit: 'ms' },
   { key: 'success_rate', label: '成功率', unit: '%' },
 ]
 
 const selectedScenarioKey = shallowRef('')
-const activeMetric = shallowRef<MetricKey>('p90_ttft')
+const activeMetric = shallowRef<MetricKey>('p90_acg_overhead_ms')
 const selectedConcurrency = shallowRef<number | null>(null)
 
 function compareVersionsAsc(a: string, b: string): number {
@@ -68,7 +81,6 @@ interface EvolutionScenario {
   key: string
   label: string
   nodeCount: number
-  scenarioLabel: string
   tokenRatio: string
   records: PerfRecord[]
   versions: string[]
@@ -80,19 +92,20 @@ const scenarios = computed<EvolutionScenario[]>(() => {
   for (const r of records) {
     if (!r.version) continue
     const st = detectScenarioType(r.access_path, r.router_type)
-    const meta = getScenarioMeta(r.access_path, r.router_type)
+    const algoKey = st === 'direct' ? 'none' : (r.router_algorithm ?? 'default')
     const ratio = r.token_ratio ?? '-'
-    const topo = formatTopologyCn(r.node_count)
-    const key = `${r.node_count}::${st}::${ratio}`
+    const topo = formatDeployModeCn(r.deploy_mode)
+    const routeLabel = formatRouteWithAlgo(r.access_path, r.router_type, r.router_algorithm)
+    // Include router_algorithm in scenario grouping key to prevent collisions!
+    const key = `${r.deploy_mode}::${st}::${algoKey}::${ratio}`
     const existing = map.get(key)
     if (existing) {
       existing.records.push(r)
     } else {
       map.set(key, {
         key,
-        label: `${topo} · ${meta.label} · ${ratio}`,
+        label: `${topo} · ${routeLabel} · ${ratio}`,
         nodeCount: r.node_count,
-        scenarioLabel: meta.label,
         tokenRatio: ratio,
         records: [r],
         versions: [],
@@ -111,7 +124,13 @@ const scenarios = computed<EvolutionScenario[]>(() => {
         (a, b) => a - b,
       ),
     }))
-    .sort((a, b) => b.versions.length - a.versions.length || a.nodeCount - b.nodeCount || a.label.localeCompare(b.label))
+    .sort(
+      (a, b) =>
+        b.versions.length - a.versions.length ||
+        a.nodeCount - b.nodeCount ||
+        compareTokenRatios(a.tokenRatio, b.tokenRatio) ||
+        a.label.localeCompare(b.label),
+    )
 })
 
 watch(
@@ -126,6 +145,13 @@ watch(
     }
   },
   { immediate: true },
+)
+
+const scenarioSelectOptions = computed<SelectOption[]>(() =>
+  scenarios.value.map((sc) => ({
+    label: `${sc.label} (${sc.versions.length} 个版本)`,
+    value: sc.key,
+  })),
 )
 
 const activeScenario = computed<EvolutionScenario | null>(
@@ -151,6 +177,14 @@ function extractMetric(r: PerfRecord, key: MetricKey): number | null {
   if (key === 'success_rate') {
     return r.success_rate !== null ? Number((r.success_rate * 100).toFixed(2)) : null
   }
+  if (key === 'acg_req_p90') {
+    const us = r.acg_lifecycle_us?.req_to_mock?.p90
+    return us !== null && us !== undefined ? Number((us / 1000).toFixed(2)) : null
+  }
+  if (key === 'acg_resp_p90') {
+    const us = r.acg_lifecycle_us?.resp_to_perf?.p90
+    return us !== null && us !== undefined ? Number((us / 1000).toFixed(2)) : null
+  }
   return r[key]
 }
 
@@ -169,7 +203,6 @@ const evolutionRows = computed<EvolutionRow[]>(() => {
   const sc = activeScenario.value
   if (!sc) return []
 
-  // Map (version, concurrency) -> record
   const byKey = new Map<string, PerfRecord>()
   for (const r of sc.records) {
     if (!r.version) continue
@@ -224,7 +257,7 @@ const currentMeta = computed(
   () => metricTabs.find((t) => t.key === activeMetric.value) ?? metricTabs[0],
 )
 
-const chartOption = computed<EChartsOption>(() => {
+const chartOption = computed<EChartsCoreOption>(() => {
   const sc = activeScenario.value
   if (!sc) return {}
 
@@ -238,13 +271,13 @@ const chartOption = computed<EChartsOption>(() => {
   }
 
   const sloLines: Array<{ yAxis: number; name: string }> = []
-  if (activeMetric.value === 'p90_ttft') {
+  if (activeMetric.value === 'p90_acg_overhead_ms') {
     const thresholds = new Set<number>()
     for (const r of sc.records) {
-      if (r.slo?.p90_ttft_ms) thresholds.add(r.slo.p90_ttft_ms)
+      if (r.slo?.p90_acg_overhead_ms) thresholds.add(r.slo.p90_acg_overhead_ms)
     }
     for (const val of Array.from(thresholds).sort((a, b) => a - b)) {
-      sloLines.push({ yAxis: val, name: `SLO ${val}ms` })
+      sloLines.push({ yAxis: val, name: `SLO 过ACG ≤ ${val}ms` })
     }
   } else if (activeMetric.value === 'success_rate') {
     const thresholds = new Set<number>()
@@ -272,18 +305,18 @@ const chartOption = computed<EChartsOption>(() => {
       connectNulls: true,
       symbol: 'circle',
       symbolSize: 8,
-      lineStyle: { width: 2.5, color },
-      itemStyle: { color, borderRadius: isSingleVersion ? [6, 6, 0, 0] : undefined },
+      lineStyle: { width: 2.3, color },
+      itemStyle: { color, borderRadius: isSingleVersion ? [3, 3, 0, 0] : undefined },
       data,
       markLine:
         idx === 0 && sloLines.length > 0
           ? {
               silent: true,
               symbol: 'none',
-              lineStyle: { color: '#dc2626', type: 'dashed' as const, width: 1.5 },
+              lineStyle: { color: '#c81e1e', type: 'dashed' as const, width: 1.4 },
               label: {
                 formatter: '{b}',
-                color: '#dc2626',
+                color: '#c81e1e',
                 fontFamily: 'JetBrains Mono, monospace',
                 fontSize: 11,
                 position: 'insideEndTop' as const,
@@ -297,14 +330,12 @@ const chartOption = computed<EChartsOption>(() => {
   return {
     tooltip: {
       trigger: 'axis',
-      backgroundColor: '#0f172a',
-      borderColor: '#334155',
-      textStyle: { color: '#f8fafc', fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
+      textStyle: { fontSize: 12, fontFamily: 'JetBrains Mono, monospace' },
     },
     legend: {
       bottom: 2,
       type: 'scroll',
-      textStyle: { color: '#475569', fontSize: 11 },
+      textStyle: { fontSize: 11 },
     },
     grid: { top: 34, left: 66, right: 28, bottom: 64 },
     xAxis: {
@@ -312,19 +343,17 @@ const chartOption = computed<EChartsOption>(() => {
       name: '基线版本',
       nameLocation: 'middle',
       nameGap: 26,
-      nameTextStyle: { color: '#64748b', fontSize: 11 },
+      nameTextStyle: { fontSize: 11 },
       data: versions,
-      axisLine: { lineStyle: { color: '#cbd5e1' } },
-      axisLabel: { color: '#0f172a', fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 },
+      axisLabel: { fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 600 },
     },
     yAxis: {
       type: 'value',
       name: `${currentMeta.value.label} (${currentMeta.value.unit})`,
-      nameTextStyle: { color: '#64748b', fontSize: 11, padding: [0, 0, 0, 14] },
+      nameTextStyle: { fontSize: 11, padding: [0, 0, 0, 14] },
       min: activeMetric.value === 'success_rate' ? 90 : undefined,
       max: activeMetric.value === 'success_rate' ? 100.5 : undefined,
-      splitLine: { lineStyle: { color: '#e2e8f0', type: 'dashed' } },
-      axisLabel: { color: '#475569', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 },
+      axisLabel: { fontFamily: 'JetBrains Mono, monospace', fontSize: 11 },
     },
     series,
   }
@@ -334,41 +363,38 @@ const chartOption = computed<EChartsOption>(() => {
 <template>
   <section class="bench-panel overflow-hidden">
     <!-- Panel Header -->
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3.5">
       <div>
         <div class="flex items-center gap-2">
           <TrendingUp class="h-4 w-4 text-[var(--accent-cobalt)]" />
           <h2 class="font-display text-sm font-bold text-[var(--ink-primary)]">
-            跨版本基线演进趋势
+            跨版本基线演进趋势（按路由算法精确分组）
           </h2>
         </div>
         <p class="mt-0.5 text-xs text-[var(--ink-muted)]">
-          固定同一测试场景，横向追踪历代官方基线的性能变化（如 v1.0.0 → v1.1.0 → v1.2.0）
+          固定「形态 × 路由算法 × 输入规格」，横向追踪历代官方基线的 TTFT、吞吐与 ACG 网关耗时变化
         </p>
       </div>
 
       <div v-if="scenarios.length > 0" class="flex flex-wrap items-center gap-2">
-        <!-- Scenario Selector -->
-        <select
-          v-model="selectedScenarioKey"
-          aria-label="选择演进场景"
-          class="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:bg-white focus:outline-none"
-        >
-          <option v-for="sc in scenarios" :key="sc.key" :value="sc.key">
-            {{ sc.label }} ({{ sc.versions.length }} 个版本)
-          </option>
-        </select>
+        <NSelect
+          v-model:value="selectedScenarioKey"
+          :options="scenarioSelectOptions"
+          size="small"
+          filterable
+          placeholder="选择演进场景"
+          style="width: 280px"
+        />
 
-        <!-- Metric Tabs -->
-        <div class="seg-track inline-flex items-center gap-0.5">
+        <div class="seg-track inline-flex flex-wrap items-center gap-0.5">
           <button
             v-for="tab in metricTabs"
             :key="tab.key"
             type="button"
-            class="rounded-lg px-2.5 py-1 text-xs font-medium transition-all"
+            class="rounded-[var(--r-sm)] px-2.5 py-1 text-xs font-medium transition-colors"
             :class="
               activeMetric === tab.key
-                ? 'bg-white text-[var(--accent-cobalt)] shadow-xs'
+                ? 'bg-[var(--bg-surface)] text-[var(--accent-cobalt)]'
                 : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
             "
             @click="activeMetric = tab.key"
@@ -379,7 +405,6 @@ const chartOption = computed<EChartsOption>(() => {
       </div>
     </div>
 
-    <!-- Empty state -->
     <div
       v-if="!activeScenario"
       class="px-5 py-12 text-center text-xs text-[var(--ink-muted)]"
@@ -388,17 +413,16 @@ const chartOption = computed<EChartsOption>(() => {
     </div>
 
     <div v-else class="space-y-4 p-5">
-      <!-- Concurrency Filter + Single-version Hint -->
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-1.5 text-xs">
           <span class="text-[11px] font-medium text-[var(--ink-muted)]">并发档位：</span>
           <button
             type="button"
-            class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+            class="rounded-[var(--r-sm)] border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
             :class="
               selectedConcurrency === null
-                ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
-                : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
             "
             @click="selectedConcurrency = null"
           >
@@ -408,11 +432,11 @@ const chartOption = computed<EChartsOption>(() => {
             v-for="c in activeScenario.concurrencies"
             :key="c"
             type="button"
-            class="rounded-full border px-2.5 py-0.5 font-mono-num text-[11px] font-medium transition-colors"
+            class="rounded-[var(--r-sm)] border px-2.5 py-0.5 font-mono-num text-[11px] font-medium transition-colors"
             :class="
               selectedConcurrency === c
-                ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
-                : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
             "
             @click="selectedConcurrency = c"
           >
@@ -422,23 +446,23 @@ const chartOption = computed<EChartsOption>(() => {
 
         <span
           v-if="activeScenario.versions.length <= 1"
-          class="rounded-lg bg-[var(--accent-cobalt-soft)] px-2.5 py-1 text-[11px] text-[var(--accent-cobalt)]"
+          class="rounded-[var(--r-sm)] bg-[var(--accent-cobalt-soft)] px-2.5 py-1 text-[11px] text-[var(--accent-cobalt)]"
         >
           当前该场景仅有 {{ activeScenario.versions[0] }} 基线；在上方为新版本标注基线后将自动生成跨版本连线趋势
         </span>
       </div>
 
-      <!-- 1. Version-over-Version Data Table -->
-      <div class="overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
+      <!-- Version-over-Version Data Table -->
+      <div class="overflow-x-auto rounded-[var(--r-md)] border border-[var(--border-hairline)]">
         <table class="w-full border-collapse text-left text-xs">
           <thead>
-            <tr class="border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 text-[11px] font-semibold text-[var(--ink-muted)]">
+            <tr class="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--ink-muted)]">
               <th class="px-4 py-2.5">并发</th>
               <th class="px-3 py-2.5">版本</th>
               <th class="px-3 py-2.5">基线轮次</th>
               <th class="px-3 py-2.5 text-right">P90 TTFT（较上版）</th>
               <th class="px-3 py-2.5 text-right">总吞吐（较上版）</th>
-              <th class="px-3 py-2.5 text-right">P90 E2EL</th>
+              <th class="px-3 py-2.5 text-right">ACG P90 (过 / 回)</th>
               <th class="px-3 py-2.5 text-right">成功率</th>
               <th class="px-4 py-2.5 text-center">SLO</th>
             </tr>
@@ -447,7 +471,7 @@ const chartOption = computed<EChartsOption>(() => {
             <tr
               v-for="row in evolutionRows"
               :key="`${row.concurrency}-${row.version}`"
-              class="cursor-pointer transition-colors hover:bg-[var(--accent-cobalt-soft)]/30"
+              class="cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]"
               @click="emit('selectRecord', row.record)"
             >
               <td class="whitespace-nowrap px-4 py-2.5 font-mono-num font-bold text-[var(--ink-primary)]">
@@ -457,7 +481,7 @@ const chartOption = computed<EChartsOption>(() => {
                 {{ row.version }}
               </td>
               <td class="whitespace-nowrap px-3 py-2.5 font-mono-num text-[11px] text-[var(--ink-secondary)]">
-                {{ row.record.run_id ?? row.record.execution_id }}
+                {{ row.record.run_id }}
               </td>
               <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num">
                 <span class="font-semibold text-[var(--ink-primary)]">
@@ -481,8 +505,17 @@ const chartOption = computed<EChartsOption>(() => {
                   :improved="row.tpImproved"
                 />
               </td>
-              <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num text-[var(--ink-secondary)]">
-                {{ formatMsExact(row.record.p90_e2el) }}
+              <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num text-[11px]">
+                <template v-if="row.record.acg_lifecycle_us">
+                  <span class="text-[var(--accent-cobalt)]">
+                    {{ formatUs(row.record.acg_lifecycle_us.req_to_mock?.p90) }}
+                  </span>
+                  <span class="mx-1 text-[var(--ink-muted)]">/</span>
+                  <span class="text-[var(--accent-amber)]">
+                    {{ formatUs(row.record.acg_lifecycle_us.resp_to_perf?.p90) }}
+                  </span>
+                </template>
+                <span v-else class="text-[var(--ink-muted)]">直连</span>
               </td>
               <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num text-[var(--ink-secondary)]">
                 {{ formatPercent(row.record.success_rate, 2) }}
@@ -495,8 +528,8 @@ const chartOption = computed<EChartsOption>(() => {
         </table>
       </div>
 
-      <!-- 2. Version-Axis Evolution Chart -->
-      <div class="rounded-xl border border-[var(--border-hairline)] bg-white p-3">
+      <!-- Version-Axis Evolution Chart -->
+      <div class="rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3">
         <EChartCanvas :option="chartOption" height="300px" />
       </div>
     </div>

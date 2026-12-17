@@ -1,5 +1,6 @@
 import { requestJson } from '@/core/api/httpClient'
 import type {
+  BenchmarkDetailResponse,
   CompareResponse,
   DataScope,
   ExplorerFilterState,
@@ -8,6 +9,7 @@ import type {
   RunListResponse,
   SeriesListResponse,
   SetRunBaselineResponse,
+  TraceListResponse,
 } from '@/modules/analytics/types/analytics'
 
 export function fetchFilterFacets(
@@ -35,8 +37,8 @@ export function fetchRecords(
   for (const v of filters.versions) params.append('version', v)
   for (const v of filters.accessPaths) params.append('access_path', v)
   for (const v of filters.routerTypes) params.append('router_type', v)
+  for (const v of filters.routerAlgorithms) params.append('router_algorithm', v)
   for (const v of filters.tokenRatios) params.append('token_ratio', v)
-  for (const v of filters.productTypes) params.append('product_type', v)
   for (const v of filters.testcaseIds) params.append('testcase_id', v)
   for (const v of filters.hwInfoIds) params.append('hw_info_id', v)
   for (const v of filters.models) params.append('model', v)
@@ -55,12 +57,84 @@ export function fetchRecords(
   return requestJson<RecordsResponse>(`/records?${params.toString()}`, { signal })
 }
 
+export function fetchBenchmarkDetail(
+  benchmarkId: string,
+  signal?: AbortSignal,
+): Promise<BenchmarkDetailResponse> {
+  const qs = new URLSearchParams({ benchmark_id: benchmarkId })
+  return requestJson<BenchmarkDetailResponse>(`/benchmarks/detail?${qs.toString()}`, { signal })
+}
+
+export function fetchBenchmarkTraces(
+  params: {
+    benchmarkId: string
+    status?: string
+    phase?: string
+    node?: string
+    q?: string
+    minTtftMs?: number | null
+    sortBy?: 'ttft' | 'req_to_mock' | 'resp_to_perf' | 'e2el' | 'offset'
+    page?: number
+    pageSize?: number
+  },
+  signal?: AbortSignal,
+): Promise<TraceListResponse> {
+  const qs = new URLSearchParams({
+    benchmark_id: params.benchmarkId,
+    sort_by: params.sortBy ?? 'ttft',
+    page: String(params.page ?? 1),
+    page_size: String(params.pageSize ?? 25),
+  })
+  if (params.status && params.status !== 'all') qs.set('status', params.status)
+  if (params.phase && params.phase !== 'all') qs.set('phase', params.phase)
+  if (params.node && params.node !== 'all') qs.set('node', params.node)
+  if (params.q && params.q.trim()) qs.set('q', params.q.trim())
+  if (params.minTtftMs !== null && params.minTtftMs !== undefined) {
+    qs.set('min_ttft_ms', String(params.minTtftMs))
+  }
+  return requestJson<TraceListResponse>(`/benchmarks/traces?${qs.toString()}`, { signal })
+}
+
+export type RunsSortField = 'started_at' | 'build_time' | 'version' | 'duration_s'
+
+export interface FetchRunsParams {
+  baselineOnly?: boolean
+  baseline?: boolean | null
+  deployMode?: 'single' | 'cluster' | null
+  version?: string | null
+  testMode?: string | null
+  q?: string | null
+  startedFrom?: string | null
+  startedTo?: string | null
+  sortBy?: RunsSortField
+  sortOrder?: 'asc' | 'desc'
+  page?: number
+  pageSize?: number
+  includeStats?: boolean
+}
+
 export function fetchRuns(
-  baselineOnly = false,
+  options: FetchRunsParams | boolean = false,
   signal?: AbortSignal,
 ): Promise<RunListResponse> {
+  const opts: FetchRunsParams = typeof options === 'boolean' ? { baselineOnly: options } : options
   const params = new URLSearchParams()
-  if (baselineOnly) params.set('baseline_only', 'true')
+  if (opts.baselineOnly) params.set('baseline_only', 'true')
+  else if (opts.baseline !== undefined && opts.baseline !== null) {
+    params.set('baseline', String(opts.baseline))
+  }
+  if (opts.deployMode) params.set('deploy_mode', opts.deployMode)
+  if (opts.version) params.set('version', opts.version)
+  if (opts.testMode) params.set('test_mode', opts.testMode)
+  if (opts.q && opts.q.trim()) params.set('q', opts.q.trim())
+  if (opts.startedFrom) params.set('started_from', opts.startedFrom)
+  if (opts.startedTo) params.set('started_to', opts.startedTo)
+  if (opts.sortBy) params.set('sort_by', opts.sortBy)
+  if (opts.sortOrder) params.set('sort_order', opts.sortOrder)
+  if (opts.page !== undefined) params.set('page', String(opts.page))
+  if (opts.pageSize !== undefined) params.set('page_size', String(opts.pageSize))
+  if (opts.includeStats !== undefined) params.set('include_stats', String(opts.includeStats))
+
   const qs = params.toString()
   return requestJson<RunListResponse>(`/runs${qs ? `?${qs}` : ''}`, { signal })
 }

@@ -1,39 +1,81 @@
+import asyncio
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.core.config import get_settings
 from app.core.deps import get_event_bus
 from app.core.events import EventBus
 from app.modules.analytics.deps import get_perf_repository
 from app.modules.analytics.events import make_baseline_updated_event
 from app.modules.analytics.repository import PerfRepository
 from app.modules.analytics.schemas import (
+    BenchmarkDetailResponse,
     CompareRequest,
     CompareResponse,
     DataScope,
     FilterFacetsResponse,
     RecordsResponse,
     RunListResponse,
+    RunListStats,
     SeriesListResponse,
     SetRunBaselineRequest,
     SetRunBaselineResponse,
+    TraceListResponse,
 )
 from app.modules.analytics.service import (
+    build_benchmark_detail_response,
     build_compare_presets,
     build_facets_response,
     build_records_response,
     build_run_summaries,
     build_series_list,
     compare_series,
+    filter_records,
     normalize_record,
+    parse_build_info,
     parse_series_key,
 )
+from app.modules.analytics.trace_loader import load_traces_paginated
 
 router = APIRouter(tags=["analytics"])
 
 RepoDep = Annotated[PerfRepository, Depends(get_perf_repository)]
 EventBusDep = Annotated[EventBus, Depends(get_event_bus)]
+
+
+async def _load_scoped_records(
+    repo: PerfRepository,
+    scope: DataScope,
+    *,
+    run_ids: list[str] | None = None,
+    sort_by: str = "concurrency",
+    sort_order: str = "asc",
+):
+    runs = await repo.find_runs_for_scope(scope)
+    run_map = {str(r["run_id"]): r for r in runs if r.get("run_id")}
+    allowed_run_ids = set(run_map.keys())
+    if run_ids:
+        allowed_run_ids &= set(run_ids)
+    if not allowed_run_ids:
+        return runs, []
+
+    bm_docs = await repo.find_benchmarks_summary(
+        {"run_id": {"$in": list(allowed_run_ids)}},
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    settings = get_settings()
+    records = [
+        normalize_record(
+            doc,
+            run_map.get(str(doc.get("run_id") or "")),
+            trace_storage_dir=settings.trace_storage_dir,
+        )
+        for doc in bm_docs
+    ]
+    return runs, records
 
 
 @router.get("/filters", response_model=FilterFacetsResponse)
@@ -42,8 +84,8 @@ async def get_filter_facets(
     scope: Annotated[DataScope, Query()] = DataScope.ALL,
 ) -> FilterFacetsResponse:
     scope_counts = await repo.get_scope_counts()
-    raw_facet = await repo.get_filter_facets(scope)
-    return build_facets_response(scope, scope_counts, raw_facet)
+    _, records = await _load_scoped_records(repo, scope)
+    return build_facets_response(scope, scope_counts, records)
 
 
 @router.get("/records", response_model=RecordsResponse)
@@ -52,22 +94,19 @@ async def query_records(
     scope: Annotated[DataScope, Query()] = DataScope.ALL,
     baseline: Annotated[bool | None, Query()] = None,
     version: Annotated[list[str] | None, Query()] = None,
-    date_version: Annotated[list[str] | None, Query()] = None,
     access_path: Annotated[list[str] | None, Query()] = None,
     router_type: Annotated[list[str] | None, Query()] = None,
+    router_algorithm: Annotated[list[str] | None, Query()] = None,
     token_ratio: Annotated[list[str] | None, Query()] = None,
-    product_type: Annotated[list[str] | None, Query()] = None,
+    test_mode: Annotated[list[str] | None, Query()] = None,
     testcase_id: Annotated[list[str] | None, Query()] = None,
     hw_info_id: Annotated[list[str] | None, Query()] = None,
     model: Annotated[list[str] | None, Query()] = None,
     engine: Annotated[list[str] | None, Query()] = None,
     run_id: Annotated[list[str] | None, Query()] = None,
-    execution_id: Annotated[list[str] | None, Query()] = None,
     concurrency: Annotated[list[int] | None, Query()] = None,
     concurrency_min: Annotated[int | None, Query(ge=1)] = None,
     concurrency_max: Annotated[int | None, Query(ge=1)] = None,
-    node_count_min: Annotated[int | None, Query(ge=1)] = None,
-    node_count_max: Annotated[int | None, Query(ge=1)] = None,
     date_from: Annotated[datetime | None, Query()] = None,
     date_to: Annotated[datetime | None, Query()] = None,
     slo_status: Annotated[str | None, Query(pattern="^(passed|failed)$")] = None,
@@ -76,40 +115,143 @@ async def query_records(
     sort_by: Annotated[str, Query()] = "concurrency",
     sort_order: Annotated[str, Query(pattern="^(asc|desc)$")] = "asc",
 ) -> RecordsResponse:
-    mongo_filter = repo.build_mongo_filter(
+    _, records = await _load_scoped_records(
+        repo,
+        scope,
+        run_ids=run_id,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    filtered = filter_records(
+        records,
         baseline=baseline,
         versions=version,
-        date_versions=date_version,
         access_paths=access_path,
         router_types=router_type,
+        router_algorithms=router_algorithm,
         token_ratios=token_ratio,
-        product_types=product_type,
+        test_modes=test_mode,
         testcase_ids=testcase_id,
         hw_info_ids=hw_info_id,
         models=model,
         engines=engine,
         run_ids=run_id,
-        execution_ids=execution_id,
         concurrencies=concurrency,
         concurrency_min=concurrency_min,
         concurrency_max=concurrency_max,
-        node_count_min=node_count_min,
-        node_count_max=node_count_max,
         date_from=date_from,
         date_to=date_to,
-        keyword=q,
-    )
-    raw_docs = await repo.find_records(
-        scope,
-        mongo_filter,
-        sort_by=sort_by,
-        sort_order=sort_order,
-    )
-    return build_records_response(
-        scope,
-        raw_docs,
         slo_status=slo_status,
         has_errors=has_errors,
+        keyword=q,
+    )
+    return build_records_response(scope, filtered)
+
+
+@router.get("/benchmarks/detail", response_model=BenchmarkDetailResponse)
+async def get_benchmark_detail(
+    repo: RepoDep,
+    benchmark_id: Annotated[str | None, Query()] = None,
+    run_id: Annotated[str | None, Query()] = None,
+    testcase_id: Annotated[str | None, Query()] = None,
+    concurrency: Annotated[int | None, Query(ge=1)] = None,
+) -> BenchmarkDetailResponse:
+    if not benchmark_id and not (run_id and testcase_id and concurrency is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide benchmark_id or (run_id, testcase_id, concurrency).",
+        )
+    bm_doc = await repo.find_benchmark_detail(
+        benchmark_id=benchmark_id,
+        run_id=run_id,
+        testcase_id=testcase_id,
+        concurrency=concurrency,
+    )
+    settings = get_settings()
+    return build_benchmark_detail_response(
+        bm_doc,
+        benchmark_id=benchmark_id or f"{run_id}:{testcase_id}:{concurrency}",
+        trace_storage_dir=settings.trace_storage_dir,
+    )
+
+
+@router.get("/benchmarks/traces", response_model=TraceListResponse)
+async def list_benchmark_traces(
+    repo: RepoDep,
+    benchmark_id: Annotated[str | None, Query()] = None,
+    run_id: Annotated[str | None, Query()] = None,
+    testcase_id: Annotated[str | None, Query()] = None,
+    concurrency: Annotated[int | None, Query(ge=1)] = None,
+    status: Annotated[str | None, Query()] = None,
+    phase: Annotated[str | None, Query()] = None,
+    node: Annotated[str | None, Query()] = None,
+    q: Annotated[str | None, Query(max_length=120)] = None,
+    min_ttft_ms: Annotated[float | None, Query(ge=0)] = None,
+    sort_by: Annotated[str, Query(pattern="^(ttft|req_to_mock|resp_to_perf|e2el|offset)$")] = (
+        "ttft"
+    ),
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 30,
+) -> TraceListResponse:
+    if not benchmark_id and not (run_id and testcase_id and concurrency is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide benchmark_id or (run_id, testcase_id, concurrency).",
+        )
+    bm_doc = await repo.find_benchmark_detail(
+        benchmark_id=benchmark_id,
+        run_id=run_id,
+        testcase_id=testcase_id,
+        concurrency=concurrency,
+    )
+    if bm_doc is None:
+        raise HTTPException(status_code=404, detail="Benchmark point not found.")
+
+    tf = bm_doc.get("trace_file") or {}
+    rel_path = tf.get("path")
+    fmt = str(tf.get("format") or "parquet")
+    resolved_id = str(bm_doc.get("benchmark_id") or benchmark_id or "")
+
+    if not rel_path:
+        return TraceListResponse(
+            benchmark_id=resolved_id,
+            format=fmt,
+            total=0,
+            page=page,
+            page_size=page_size,
+            has_more=False,
+            items=[],
+        )
+
+    settings = get_settings()
+    try:
+        total, items = await asyncio.to_thread(
+            load_traces_paginated,
+            settings.trace_storage_dir,
+            str(rel_path),
+            file_format=fmt,
+            status=status,
+            phase=phase,
+            node=node,
+            q=q,
+            min_ttft_ms=min_ttft_ms,
+            sort_by=sort_by,
+            page=page,
+            page_size=page_size,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail="该压测点的持久化追踪文件尚未同步到服务器目录。"
+        ) from exc
+
+    return TraceListResponse(
+        benchmark_id=resolved_id,
+        format=fmt,
+        total=total,
+        page=page,
+        page_size=page_size,
+        has_more=(page * page_size) < total,
+        items=items,
     )
 
 
@@ -117,12 +259,65 @@ async def query_records(
 async def list_runs(
     repo: RepoDep,
     baseline_only: Annotated[bool, Query()] = False,
+    baseline: Annotated[bool | None, Query()] = None,
+    deploy_mode: Annotated[str | None, Query()] = None,
+    version: Annotated[str | None, Query()] = None,
+    test_mode: Annotated[str | None, Query()] = None,
+    q: Annotated[str | None, Query()] = None,
+    started_from: Annotated[datetime | None, Query()] = None,
+    started_to: Annotated[datetime | None, Query()] = None,
+    sort_by: Annotated[
+        Literal["started_at", "build_time", "version", "duration_s"], Query()
+    ] = "started_at",
+    sort_order: Annotated[Literal["asc", "desc"], Query()] = "desc",
+    page: Annotated[int | None, Query(ge=1)] = None,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+    include_stats: Annotated[bool | None, Query()] = None,
 ) -> RunListResponse:
-    raw_docs = await repo.find_all_docs()
-    records = [normalize_record(d) for d in raw_docs]
-    if baseline_only:
-        records = [r for r in records if r.baseline]
-    return build_run_summaries(records)
+    effective_baseline = True if baseline_only else baseline
+    should_include_stats = include_stats if include_stats is not None else (page is None)
+
+    run_docs, filtered_total = await repo.query_runs_paginated(
+        deploy_mode=deploy_mode,
+        baseline=effective_baseline,
+        version=version,
+        test_mode=test_mode,
+        q=q,
+        started_from=started_from,
+        started_to=started_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        page=page,
+        page_size=page_size,
+    )
+    meta = await repo.get_runs_metadata()
+
+    records = []
+    if should_include_stats and run_docs:
+        run_map = {str(r["run_id"]): r for r in run_docs if r.get("run_id")}
+        bm_docs = await repo.find_benchmarks_summary({"run_id": {"$in": list(run_map.keys())}})
+        settings = get_settings()
+        records = [
+            normalize_record(
+                doc,
+                run_map.get(str(doc.get("run_id") or "")),
+                trace_storage_dir=settings.trace_storage_dir,
+            )
+            for doc in bm_docs
+        ]
+
+    return build_run_summaries(
+        run_docs,
+        records,
+        preserve_order=True,
+        total=filtered_total,
+        page=page or 1,
+        page_size=page_size if page is not None else max(filtered_total, 1),
+        stats=RunListStats(**meta["stats"]),
+        baseline_versions=meta["baseline_versions"],
+        available_versions=meta["available_versions"],
+        available_test_modes=meta["available_test_modes"],
+    )
 
 
 @router.patch("/runs/{run_id}/baseline", response_model=SetRunBaselineResponse)
@@ -132,30 +327,27 @@ async def set_run_baseline(
     repo: RepoDep,
     event_bus: EventBusDep,
 ) -> SetRunBaselineResponse:
-    raw_docs = await repo.find_docs_by_run_id(run_id)
-    if not raw_docs:
+    run_doc = await repo.find_run_by_id(run_id)
+    if run_doc is None:
         raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
 
-    records = [normalize_record(d) for d in raw_docs]
-    is_single = all(r.node_count == 1 for r in records)
-    topology = "single" if is_single else "cluster"
-
-    existing_versions = sorted({r.version for r in records if r.version})
-    current_version = existing_versions[-1] if existing_versions else None
+    deploy_mode = str(run_doc.get("deploy_mode") or "single")
+    build_info = parse_build_info(run_doc.get("build_info"))
+    current_version = build_info.version
 
     if payload.baseline and not current_version:
         raise HTTPException(
             status_code=422,
-            detail="该轮次缺少 version 字段，无法标注为版本基线。",
+            detail="该轮次缺少 build_info.version，无法标注为版本基线。",
         )
 
     replaced_run_ids: list[str] = []
     replaced_count = 0
     if payload.baseline and payload.replace_existing and current_version:
         replaced_run_ids, replaced_count = (
-            await repo.replace_existing_baseline_for_version_topology(
+            await repo.replace_existing_baseline_for_version_mode(
                 version=current_version,
-                is_single=is_single,
+                deploy_mode=deploy_mode,
                 exclude_run_id=run_id,
             )
         )
@@ -170,7 +362,7 @@ async def set_run_baseline(
             run_id=run_id,
             baseline=payload.baseline,
             version=current_version,
-            topology=topology,
+            topology=deploy_mode,
             updated_count=updated_count,
             replaced_run_ids=replaced_run_ids,
         )
@@ -180,7 +372,7 @@ async def set_run_baseline(
         run_id=run_id,
         baseline=payload.baseline,
         version=current_version,
-        topology=topology,
+        deploy_mode=deploy_mode,
         updated_count=updated_count,
         replaced_run_ids=replaced_run_ids,
         replaced_count=replaced_count,
@@ -192,8 +384,7 @@ async def list_series(
     repo: RepoDep,
     baseline_only: Annotated[bool, Query()] = False,
 ) -> SeriesListResponse:
-    raw_docs = await repo.find_all_docs()
-    records = [normalize_record(d) for d in raw_docs]
+    _, records = await _load_scoped_records(repo, DataScope.ALL)
     all_series = build_series_list(records)
     presets = build_compare_presets(all_series)
     filtered = [s for s in all_series if s.baseline] if baseline_only else all_series
@@ -216,8 +407,18 @@ async def compare_baselines(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    raw_docs = await repo.find_docs_by_series_pairs(pairs)
-    records = [normalize_record(d) for d in raw_docs]
+    run_docs = await repo.find_all_runs()
+    run_map = {str(r["run_id"]): r for r in run_docs if r.get("run_id")}
+    bm_docs = await repo.find_benchmarks_by_series_pairs(pairs)
+    settings = get_settings()
+    records = [
+        normalize_record(
+            doc,
+            run_map.get(str(doc.get("run_id") or "")),
+            trace_storage_dir=settings.trace_storage_dir,
+        )
+        for doc in bm_docs
+    ]
     series_map = {s.series_key: s for s in build_series_list(records)}
 
     baseline = series_map.get(payload.baseline_key)

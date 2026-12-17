@@ -2,82 +2,110 @@
 import { computed, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  NAlert,
+  NButton,
+  NSelect,
+  NTab,
+  NTabs,
+  type SelectOption,
+  useMessage,
+} from 'naive-ui'
+import {
   ArrowLeft,
   BookmarkCheck,
   BookmarkPlus,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
+  Gauge,
   GitCompareArrows,
-  RotateCcw,
-  SlidersHorizontal,
-  X,
+  Layers,
+  List,
+  TrendingUp,
 } from 'lucide-vue-next'
 import BaselineMarkModal from '@/modules/analytics/components/BaselineMarkModal.vue'
+import CapacityHeatmapMatrix from '@/modules/analytics/components/CapacityHeatmapMatrix.vue'
+import RunOverviewTable from '@/modules/analytics/components/RunOverviewTable.vue'
 import ScenarioPivotMatrix from '@/modules/analytics/components/ScenarioPivotMatrix.vue'
 import VerdictBanner from '@/modules/analytics/components/VerdictBanner.vue'
-import AdvancedFilterPanel from '@/modules/analytics/features/explorer/AdvancedFilterPanel.vue'
-import RecordDetailDrawer from '@/modules/analytics/features/explorer/RecordDetailDrawer.vue'
+import RecordsTable from '@/modules/analytics/features/explorer/RecordsTable.vue'
 import RunTrendChart from '@/modules/analytics/features/explorer/RunTrendChart.vue'
 import { useExplorerState } from '@/modules/analytics/features/explorer/useExplorerState'
 import type { PerfRecord, SetRunBaselineResponse } from '@/modules/analytics/types/analytics'
-import { formatRunTopologyCn } from '@/modules/analytics/utils/scenario'
+import {
+  formatDeployModeCn,
+  formatRunTopologyCn,
+  formatTestModeCn,
+} from '@/modules/analytics/utils/scenario'
 
 const route = useRoute()
 const router = useRouter()
+const message = useMessage()
 
 const routeRunId = computed(() => String(route.params.runId ?? ''))
 
+type WorkspaceTab = 'overview' | 'table' | 'matrix' | 'trends'
+
+function parseInitialTab(): WorkspaceTab {
+  const q = route.query.view
+  if (q === 'overview' || q === 'table' || q === 'matrix' || q === 'trends') {
+    return q
+  }
+  return 'overview'
+}
+
+const activeWorkspace = shallowRef<WorkspaceTab>(parseInitialTab())
+
 const {
-  filters,
   runs,
   selectedRun,
-  facets,
   response,
   loading,
   error,
-  activeAdvancedPills,
   selectRun,
   refreshRuns,
-  resetAdvancedFilters,
-  toggleSort,
 } = useExplorerState(routeRunId.value)
 
 watch(routeRunId, (nextId) => {
   if (nextId) selectRun(nextId)
 })
 
-const showAdvanced = shallowRef(false)
-const selectedRecord = shallowRef<PerfRecord | null>(null)
+function switchWorkspace(tab: WorkspaceTab) {
+  activeWorkspace.value = tab
+  router.replace({
+    query: {
+      ...route.query,
+      view: tab === 'overview' ? undefined : tab,
+    },
+  })
+}
+
 const showBaselineModal = shallowRef(false)
-const noticeMessage = shallowRef<string | null>(null)
+const allRecords = computed(() => response.value?.records ?? [])
+
+// Quick Run Switcher options (from single-table perf_runs list)
+const runSwitcherOptions = computed<SelectOption[]>(() =>
+  runs.value.map((r) => {
+    const topo = formatDeployModeCn(r.deploy_mode)
+    const mode = formatTestModeCn(r.test_mode)
+    const baseTag = r.baseline ? ' [基线]' : ''
+    return {
+      value: r.run_id,
+      label: `${r.primary_version ?? '-'} · ${topo} · ${mode}${baseTag} (${r.run_id})`,
+    }
+  }),
+)
+
+function onSwitchRun(nextRunId: string) {
+  if (!nextRunId || nextRunId === routeRunId.value) return
+  router.push({
+    name: 'run-detail',
+    params: { runId: nextRunId },
+    query: activeWorkspace.value === 'overview' ? undefined : { view: activeWorkspace.value },
+  })
+}
 
 const reportTitle = computed(() => {
   if (!selectedRun.value) return routeRunId.value
   const r = selectedRun.value
-  return `${r.primary_version ?? ''} ${formatRunTopologyCn(r)}压测报告`.trim()
-})
-
-const reportSubtitle = computed(() => {
-  if (!selectedRun.value) return routeRunId.value
-  const r = selectedRun.value
-  const parts = [
-    r.run_id,
-    r.models.join(', '),
-    r.primary_date_version ? `日期 ${r.primary_date_version}` : null,
-    r.concurrencies.length > 0 ? `并发档位 C=${r.concurrencies.join('/')}` : null,
-  ].filter(Boolean)
-  return parts.join(' · ')
-})
-
-const baselineBadgeText = computed(() => {
-  const r = selectedRun.value
-  if (!r) return ''
-  if (r.baseline) {
-    const topo = r.node_counts.every((n) => n === 1) ? '单机' : '集群'
-    return `${r.primary_version ?? ''} ${topo}基线`.trim()
-  }
-  return '普通轮次'
+  return `${r.primary_version ?? ''} · ${formatRunTopologyCn(r)}压测报告`.trim()
 })
 
 function goBackToList() {
@@ -92,187 +120,165 @@ function goCompareWithSeries(seriesKey: string) {
   router.push({ name: 'compare', query: { baseline: seriesKey } })
 }
 
+function openBenchmarkDetail(rec: PerfRecord) {
+  router.push({
+    name: 'benchmark-detail',
+    params: { runId: rec.run_id, benchmarkId: rec.benchmark_id },
+  })
+}
+
 async function onBaselineUpdated(res: SetRunBaselineResponse) {
   showBaselineModal.value = false
-  const topo = res.topology === 'single' ? '单机' : '集群'
+  const topo = res.deploy_mode === 'cluster' ? '3节点集群' : '单节点'
   if (res.baseline) {
     const replacedText =
       res.replaced_run_ids.length > 0
         ? `（已自动替换原基线：${res.replaced_run_ids.join(', ')}）`
         : ''
-    noticeMessage.value = `已将本轮标注为 ${res.version} ${topo}基线${replacedText}`
+    message.success(`已将本轮标注为 ${res.version} ${topo}基线${replacedText}`, { duration: 4500 })
   } else {
-    noticeMessage.value = '已取消本轮的基线标记'
+    message.info('已取消本轮的基线标记', { duration: 3500 })
   }
   await refreshRuns()
-  window.setTimeout(() => {
-    noticeMessage.value = null
-  }, 4500)
 }
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Pure, Minimal Top Navigation & Action Bar -->
-    <section class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2.5">
-        <div class="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-white px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] shadow-xs transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-            @click="goBackToList"
-          >
+  <div class="space-y-3.5">
+    <!-- Minimal Action Bar: Back + Run Switcher + Baseline / Compare -->
+    <div class="flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <NButton size="small" secondary @click="goBackToList">
+          <template #icon>
             <ArrowLeft class="h-3.5 w-3.5" />
-            返回轮次列表
-          </button>
+          </template>
+          返回列表
+        </NButton>
 
-          <span class="font-mono-num text-xs font-semibold text-[var(--ink-muted)]">
-            {{ routeRunId }}
-          </span>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            v-if="selectedRun"
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-xs transition-colors"
-            :class="
-              selectedRun.baseline
-                ? 'border-[var(--accent-amber)]/45 bg-[var(--accent-amber-soft)] text-[var(--accent-amber)] hover:opacity-90'
-                : 'border-[var(--border-hairline)] bg-white text-[var(--ink-primary)] hover:border-[var(--accent-amber)] hover:text-[var(--accent-amber)]'
-            "
-            @click="showBaselineModal = true"
-          >
-            <BookmarkCheck v-if="selectedRun.baseline" class="h-3.5 w-3.5" />
-            <BookmarkPlus v-else class="h-3.5 w-3.5" />
-            {{ selectedRun.baseline ? '取消基线' : '设为基线' }}
-          </button>
-
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-[var(--ink-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-opacity hover:opacity-90"
-            @click="goCompareThisRun"
-          >
-            <GitCompareArrows class="h-3.5 w-3.5" />
-            拿本轮去对比
-          </button>
-
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium shadow-xs transition-colors"
-            :class="
-              showAdvanced || activeAdvancedPills.length > 0
-                ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
-                : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
-            "
-            :aria-expanded="showAdvanced"
-            @click="showAdvanced = !showAdvanced"
-          >
-            <SlidersHorizontal class="h-3.5 w-3.5" />
-            高级筛选
-            <span
-              v-if="activeAdvancedPills.length > 0"
-              class="rounded-full bg-[var(--accent-cobalt)] px-1.5 py-0.2 font-mono-num text-[10px] font-semibold text-white"
-            >
-              {{ activeAdvancedPills.length }}
-            </span>
-            <ChevronUp v-if="showAdvanced" class="h-3.5 w-3.5" />
-            <ChevronDown v-else class="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-
-      <!-- Active Advanced Filter Pills -->
-      <div
-        v-if="activeAdvancedPills.length > 0"
-        class="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-white px-3.5 py-2"
-      >
-        <span class="text-[11px] text-[var(--ink-muted)]">已启用筛选：</span>
-        <button
-          v-for="pill in activeAdvancedPills"
-          :key="pill.key"
-          type="button"
-          class="inline-flex items-center gap-1 rounded-md bg-[var(--accent-cobalt-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt)] hover:text-white"
-          @click="pill.clear()"
-        >
-          <span>{{ pill.label }}</span>
-          <X class="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--status-fail)]"
-          @click="resetAdvancedFilters"
-        >
-          <RotateCcw class="h-3 w-3" />
-          重置
-        </button>
-      </div>
-
-      <!-- Collapsible Advanced Filter Drawer -->
-      <div v-if="showAdvanced" class="bench-panel px-4 pb-4 pt-1">
-        <AdvancedFilterPanel
-          :filters="filters"
-          :facets="facets"
-          :active-count="activeAdvancedPills.length"
-          hide-scope
-          hide-baseline
-          hide-version
-          @reset="resetAdvancedFilters"
+        <NSelect
+          :value="routeRunId"
+          :options="runSwitcherOptions"
+          size="small"
+          filterable
+          placeholder="快速切换压测轮次…"
+          style="width: 360px; max-width: 72vw"
+          class="font-mono-num"
+          @update:value="onSwitchRun"
         />
       </div>
-    </section>
 
-    <div
-      v-if="noticeMessage"
-      class="flex items-center gap-2 rounded-xl border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)] px-4 py-2.5 text-xs font-medium text-[var(--status-pass)]"
-    >
-      <CheckCircle2 class="h-4 w-4 shrink-0" />
-      <span>{{ noticeMessage }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <NButton
+          v-if="selectedRun"
+          size="small"
+          secondary
+          :type="selectedRun.baseline ? 'warning' : 'default'"
+          @click="showBaselineModal = true"
+        >
+          <template #icon>
+            <BookmarkCheck v-if="selectedRun.baseline" class="h-3.5 w-3.5" />
+            <BookmarkPlus v-else class="h-3.5 w-3.5" />
+          </template>
+          {{ selectedRun.baseline ? '取消基线' : '设为基线' }}
+        </NButton>
+
+        <NButton size="small" type="primary" @click="goCompareThisRun">
+          <template #icon>
+            <GitCompareArrows class="h-3.5 w-3.5" />
+          </template>
+          拿本轮去对比
+        </NButton>
+      </div>
     </div>
 
-    <div
-      v-if="error"
-      role="alert"
-      class="rounded-xl border border-[var(--status-fail)] bg-[var(--status-fail-soft)] px-4 py-3 text-xs text-[var(--status-fail)]"
-    >
-      查询失败：{{ error }}
-    </div>
+    <NAlert v-if="error" type="error" :bordered="true" title="查询失败">
+      {{ error }}
+    </NAlert>
 
-    <!-- 1. Verdict Hero Banner -->
+    <!-- Slim Run Header Strip: Version (Hover + 1-click Copy Product Info) · Test Time · SLO -->
     <VerdictBanner
-      :title="reportTitle"
-      :subtitle="reportSubtitle"
-      :badge-text="baselineBadgeText"
-      :badge-tone="selectedRun?.baseline ? 'baseline' : 'neutral'"
-      :summary="response?.summary ?? null"
-      :records="response?.records ?? []"
+      :run="selectedRun"
+      :run-id="routeRunId"
       :loading="loading"
     />
 
-    <!-- 2. Horizontal Scenario Pivot Matrix / Sortable Table -->
-    <ScenarioPivotMatrix
-      :records="response?.records ?? []"
-      :sort-by="filters.sortBy"
-      :sort-order="filters.sortOrder"
-      :report-name="reportTitle"
-      default-mode="matrix"
-      @sort="toggleSort"
-      @select="(r) => (selectedRecord = r)"
-      @compare-series="goCompareWithSeries"
-    />
+    <!-- Workspace Tabs (4 crisp tabs; clicking any benchmark navigates to /runs/:runId/benchmarks/:benchmarkId) -->
+    <NTabs
+      :value="activeWorkspace"
+      type="line"
+      size="small"
+      @update:value="switchWorkspace($event as WorkspaceTab)"
+    >
+      <NTab name="overview">
+        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
+          <Gauge class="h-3.5 w-3.5" />
+          概览
+        </span>
+      </NTab>
+      <NTab name="table">
+        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
+          <List class="h-3.5 w-3.5" />
+          全量明细 ({{ allRecords.length }})
+        </span>
+      </NTab>
+      <NTab name="matrix">
+        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
+          <Layers class="h-3.5 w-3.5" />
+          矩阵与多算法
+        </span>
+      </NTab>
+      <NTab name="trends">
+        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
+          <TrendingUp class="h-3.5 w-3.5" />
+          扩展曲线与拐点
+        </span>
+      </NTab>
+    </NTabs>
 
-    <!-- 3. Trend Chart -->
-    <RunTrendChart
-      :series="response?.series ?? []"
-      :records="response?.records ?? []"
-      single-run-mode
-      title="并发扩展趋势"
-    />
+    <!-- TAB 1: Overview (Highest SLO-Compliant Concurrency per Scenario) -->
+    <div v-if="activeWorkspace === 'overview'">
+      <RunOverviewTable
+        :records="allRecords"
+        :report-name="reportTitle"
+        @select="openBenchmarkDetail"
+        @compare-series="goCompareWithSeries"
+      />
+    </div>
 
-    <RecordDetailDrawer
-      :record="selectedRecord"
-      @close="selectedRecord = null"
-    />
+    <!-- TAB 2: Full Records Table (Multi-filter, no Throughput/SLO col, full-row red highlight on breach) -->
+    <div v-else-if="activeWorkspace === 'table'">
+      <RecordsTable
+        :records="allRecords"
+        title="全量压测工况点明细"
+        @select="openBenchmarkDetail"
+        @compare-series="goCompareWithSeries"
+      />
+    </div>
+
+    <!-- TAB 3: Capacity Heatmap + Multi-Algorithm Horizontal Comparison -->
+    <div v-else-if="activeWorkspace === 'matrix'" class="space-y-4">
+      <CapacityHeatmapMatrix
+        :records="allRecords"
+        @select="openBenchmarkDetail"
+      />
+      <ScenarioPivotMatrix
+        :records="allRecords"
+        :report-name="reportTitle"
+        @select="openBenchmarkDetail"
+        @compare-series="goCompareWithSeries"
+      />
+    </div>
+
+    <!-- TAB 4: Concurrency Trends, Pareto & Prompt Length Decay -->
+    <div v-else class="space-y-4">
+      <RunTrendChart
+        :series="response?.series ?? []"
+        :records="allRecords"
+        single-run-mode
+        title="并发扩展趋势与拐点分析"
+        @select="openBenchmarkDetail"
+      />
+    </div>
 
     <BaselineMarkModal
       :run="showBaselineModal ? selectedRun : null"

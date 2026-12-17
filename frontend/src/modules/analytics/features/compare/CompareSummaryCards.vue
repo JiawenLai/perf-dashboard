@@ -52,7 +52,7 @@ function verdictMeta(verdict: TargetComparisonSummary['verdict']) {
           </div>
         </div>
         <span
-          class="rounded-full px-2.5 py-0.5 font-mono-num text-[11px] font-bold"
+          class="rounded-[var(--r-sm)] px-2 py-0.5 font-mono-num text-[11px] font-bold"
           :style="{
             backgroundColor: verdictMeta(item.verdict).bg,
             color: verdictMeta(item.verdict).color,

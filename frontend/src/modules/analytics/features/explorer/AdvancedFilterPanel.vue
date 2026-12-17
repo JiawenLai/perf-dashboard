@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { NButton, NInput, NRadioButton, NRadioGroup, NSelect, type SelectOption } from 'naive-ui'
 import { RotateCcw, Search } from 'lucide-vue-next'
-import MultiSelectMenu from '@/shared/ui/MultiSelectMenu.vue'
 import type { DataScope, ExplorerFilterState, FilterFacetsResponse } from '@/modules/analytics/types/analytics'
 
 const {
@@ -11,6 +11,7 @@ const {
   hideScope = false,
   hideBaseline = false,
   hideVersion = false,
+  singleRunMode = false,
 } = defineProps<{
   filters: ExplorerFilterState
   facets: FilterFacetsResponse | null
@@ -18,6 +19,7 @@ const {
   hideScope?: boolean
   hideBaseline?: boolean
   hideVersion?: boolean
+  singleRunMode?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -27,21 +29,18 @@ const emit = defineEmits<{
 
 const scopeTabs: Array<{ value: DataScope; label: string }> = [
   { value: 'all', label: '全部数据' },
-  { value: 'single', label: '仅单机' },
-  { value: 'cluster', label: '仅集群' },
-  { value: 'single_baseline', label: '单机基线' },
-  { value: 'cluster_baseline', label: '集群基线' },
+  { value: 'single', label: '仅单节点' },
+  { value: 'cluster', label: '仅3节点集群' },
+  { value: 'single_baseline', label: '单节点基线' },
+  { value: 'cluster_baseline', label: '3节点基线' },
 ]
 
-const toOptions = (arr: string[] | undefined) => (arr ?? []).map((v) => ({ value: v, label: v }))
-const concOptions = computed(() =>
-  (facets?.concurrencies ?? []).map((c) => ({ value: String(c), label: `C=${c}` })),
-)
-const selectedConcStrings = computed(() => filters.concurrencies.map(String))
+const toOptions = (arr: string[] | undefined): SelectOption[] =>
+  (arr ?? []).map((v) => ({ value: v, label: v }))
 
-function onUpdateConcurrencies(vals: string[]) {
-  filters.concurrencies = vals.map((v) => Number(v)).filter((n) => !Number.isNaN(n))
-}
+const concOptions = computed<SelectOption[]>(() =>
+  (facets?.concurrencies ?? []).map((c) => ({ value: c, label: `C=${c}` })),
+)
 
 function toggleBaselineQuick(val: 'true' | 'false') {
   filters.baseline = filters.baseline === val ? 'all' : val
@@ -57,205 +56,175 @@ function toggleErrorQuick() {
 </script>
 
 <template>
-  <div class="mt-3 space-y-3 border-t border-[var(--border-hairline)] pt-3">
-    <!-- Top quick row: search + scope + quick status toggles -->
+  <div class="space-y-3 pt-2">
     <div class="flex flex-wrap items-center justify-between gap-2.5">
       <div class="flex flex-wrap items-center gap-2">
-        <div class="relative">
-          <Search
-            class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
-          />
-          <input
-            v-model="filters.keyword"
-            type="text"
-            placeholder="关键词：用例 / 版本 / 模型 / run_id…"
-            class="w-56 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:bg-white focus:outline-none"
-          />
-        </div>
+        <NInput
+          v-model:value="filters.keyword"
+          size="small"
+          clearable
+          placeholder="关键词：用例 / 路由算法 / 规格…"
+          style="width: 220px"
+        >
+          <template #prefix>
+            <Search class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+          </template>
+        </NInput>
 
-        <div v-if="!hideScope" class="flex flex-wrap items-center gap-1 rounded-md bg-[var(--bg-subtle)] p-0.5">
-          <button
-            v-for="tab in scopeTabs"
-            :key="tab.value"
-            type="button"
-            class="rounded px-2 py-1 text-[11px] font-medium transition-colors"
-            :class="
-              filters.scope === tab.value
-                ? 'bg-white text-[var(--accent-cobalt)] shadow-xs'
-                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-            "
-            @click="emit('update:scope', tab.value)"
-          >
+        <NRadioGroup
+          v-if="!hideScope"
+          :value="filters.scope"
+          size="small"
+          @update:value="emit('update:scope', $event as DataScope)"
+        >
+          <NRadioButton v-for="tab in scopeTabs" :key="tab.value" :value="tab.value">
             {{ tab.label }}
-          </button>
-        </div>
+          </NRadioButton>
+        </NRadioGroup>
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
         <template v-if="!hideBaseline">
-          <button
-            type="button"
-            class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-            :class="
-              filters.baseline === 'true'
-                ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
-                : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-            "
+          <NButton
+            size="tiny"
+            :type="filters.baseline === 'true' ? 'primary' : 'default'"
+            :secondary="filters.baseline === 'true'"
             @click="toggleBaselineQuick('true')"
           >
             仅基线
-          </button>
-          <button
-            type="button"
-            class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-            :class="
-              filters.baseline === 'false'
-                ? 'border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
-                : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-            "
+          </NButton>
+          <NButton
+            size="tiny"
+            :type="filters.baseline === 'false' ? 'warning' : 'default'"
+            :secondary="filters.baseline === 'false'"
             @click="toggleBaselineQuick('false')"
           >
             仅非基线
-          </button>
+          </NButton>
         </template>
 
-        <button
-          type="button"
-          class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-          :class="
-            filters.sloStatus === 'failed'
-              ? 'border-[var(--status-fail)] bg-[var(--status-fail-soft)] text-[var(--status-fail)]'
-              : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-          "
+        <NButton
+          size="tiny"
+          :type="filters.sloStatus === 'failed' ? 'error' : 'default'"
+          :secondary="filters.sloStatus === 'failed'"
           @click="toggleSloQuick('failed')"
         >
-          SLO 违约
-        </button>
-        <button
-          type="button"
-          class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-          :class="
-            filters.sloStatus === 'passed'
-              ? 'border-[var(--status-pass)] bg-[var(--status-pass-soft)] text-[var(--status-pass)]'
-              : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-          "
+          仅看 SLO 违约
+        </NButton>
+        <NButton
+          size="tiny"
+          :type="filters.sloStatus === 'passed' ? 'success' : 'default'"
+          :secondary="filters.sloStatus === 'passed'"
           @click="toggleSloQuick('passed')"
         >
-          SLO 达标
-        </button>
-        <button
-          type="button"
-          class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-          :class="
-            filters.hasErrors === 'true'
-              ? 'border-[var(--status-fail)] bg-[var(--status-fail-soft)] text-[var(--status-fail)]'
-              : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-          "
+          仅看 SLO 达标
+        </NButton>
+        <NButton
+          size="tiny"
+          :type="filters.hasErrors === 'true' ? 'error' : 'default'"
+          :secondary="filters.hasErrors === 'true'"
           @click="toggleErrorQuick"
         >
-          含错误请求
-        </button>
+          含异常请求
+        </NButton>
 
-        <button
-          v-if="activeCount > 0"
-          type="button"
-          class="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:border-[var(--status-fail)] hover:text-[var(--status-fail)]"
-          @click="emit('reset')"
-        >
-          <RotateCcw class="h-3 w-3" />
+        <NButton v-if="activeCount > 0" size="tiny" quaternary @click="emit('reset')">
+          <template #icon>
+            <RotateCcw class="h-3 w-3" />
+          </template>
           清空筛选
-        </button>
+        </NButton>
       </div>
     </div>
 
-    <!-- Multi-dimensional filter grid -->
-    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-      <MultiSelectMenu
-        v-if="!hideVersion"
-        v-model="filters.versions"
-        label="版本"
+    <!-- Multi-dimensional Naive UI Select Grid -->
+    <div
+      class="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
+      :class="singleRunMode ? 'lg:grid-cols-5' : 'lg:grid-cols-6'"
+    >
+      <NSelect
+        v-if="!hideVersion && !singleRunMode"
+        v-model:value="filters.versions"
         :options="toOptions(facets?.versions)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="版本"
       />
-      <MultiSelectMenu
-        v-model="filters.testcaseIds"
-        label="测试用例"
-        :options="toOptions(facets?.testcase_ids)"
-      />
-      <MultiSelectMenu
-        v-model="filters.accessPaths"
-        label="接入路径"
-        :options="toOptions(facets?.access_paths)"
-      />
-      <MultiSelectMenu
-        v-model="filters.routerTypes"
-        label="路由类型"
+      <NSelect
+        v-model:value="filters.routerTypes"
         :options="toOptions(facets?.router_types)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="路由类型"
       />
-      <MultiSelectMenu
-        v-model="filters.tokenRatios"
-        label="Token 配比"
+      <NSelect
+        v-model:value="filters.routerAlgorithms"
+        :options="toOptions(facets?.router_algorithms)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="路由算法"
+      />
+      <NSelect
+        v-model:value="filters.tokenRatios"
         :options="toOptions(facets?.token_ratios)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="输入规格 (Token)"
       />
-      <MultiSelectMenu
-        v-model="filters.models"
-        label="模型"
-        :options="toOptions(facets?.models)"
-      />
-      <MultiSelectMenu
-        v-model="filters.hwInfoIds"
-        label="硬件标识"
-        :options="toOptions(facets?.hw_info_ids)"
-      />
-      <MultiSelectMenu
-        v-model="filters.productTypes"
-        label="产品规格"
-        :options="toOptions(facets?.product_types)"
-      />
-      <MultiSelectMenu
-        :model-value="selectedConcStrings"
-        label="并发度"
+      <NSelect
+        v-model:value="filters.concurrencies"
         :options="concOptions"
-        @update:model-value="onUpdateConcurrencies"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="并发档位"
       />
-
-      <div>
-        <div class="mb-1 text-[11px] font-medium text-[var(--ink-muted)]">并发区间</div>
-        <div class="flex items-center gap-1">
-          <input
-            v-model="filters.concurrencyMin"
-            type="number"
-            min="1"
-            :placeholder="facets?.concurrency_min ? String(facets.concurrency_min) : 'Min'"
-            class="w-full rounded-md border border-[var(--border-hairline)] bg-white px-2 py-1.5 font-mono-num text-xs focus:border-[var(--accent-cobalt)] focus:outline-none"
-          />
-          <span class="text-xs text-[var(--ink-muted)]">-</span>
-          <input
-            v-model="filters.concurrencyMax"
-            type="number"
-            min="1"
-            :placeholder="facets?.concurrency_max ? String(facets.concurrency_max) : 'Max'"
-            class="w-full rounded-md border border-[var(--border-hairline)] bg-white px-2 py-1.5 font-mono-num text-xs focus:border-[var(--accent-cobalt)] focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div>
-        <div class="mb-1 text-[11px] font-medium text-[var(--ink-muted)]">起始日期</div>
-        <input
-          v-model="filters.dateFrom"
-          type="date"
-          class="w-full rounded-md border border-[var(--border-hairline)] bg-white px-2 py-1.5 font-mono-num text-xs focus:border-[var(--accent-cobalt)] focus:outline-none"
-        />
-      </div>
-
-      <div>
-        <div class="mb-1 text-[11px] font-medium text-[var(--ink-muted)]">截止日期</div>
-        <input
-          v-model="filters.dateTo"
-          type="date"
-          class="w-full rounded-md border border-[var(--border-hairline)] bg-white px-2 py-1.5 font-mono-num text-xs focus:border-[var(--accent-cobalt)] focus:outline-none"
-        />
-      </div>
+      <NSelect
+        v-model:value="filters.testcaseIds"
+        :options="toOptions(facets?.testcase_ids)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="测试用例"
+      />
+      <NSelect
+        v-if="!singleRunMode"
+        v-model:value="filters.models"
+        :options="toOptions(facets?.models)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="模型"
+      />
+      <NSelect
+        v-if="!singleRunMode"
+        v-model:value="filters.hwInfoIds"
+        :options="toOptions(facets?.hw_info_ids)"
+        multiple
+        filterable
+        clearable
+        max-tag-count="responsive"
+        size="small"
+        placeholder="硬件标识"
+      />
     </div>
   </div>
 </template>

@@ -108,32 +108,28 @@ def test_module_metric_and_runner_registries() -> None:
 
 @pytest.mark.asyncio
 async def test_baseline_update_publishes_domain_event() -> None:
-    docs = [
+    runs = [
         {
-            "_id": "1",
-            "execution_id": "exec-1",
             "run_id": "run-event-test",
-            "testcaseID": "tc-1",
-            "concurrency": 16,
-            "node_count": 1,
-            "baseline": False,
-            "version": "v1.2.0",
+            "build_info": {"product": "ACG", "version": "3.2.0_P"},
+            "deploy_mode": "single",
+            "is_baseline": False,
         }
     ]
 
     class _MiniRepo:
-        async def find_docs_by_run_id(self, run_id: str) -> list[dict[str, Any]]:
-            return [d for d in docs if d["run_id"] == run_id]
+        async def find_run_by_id(self, run_id: str) -> dict[str, Any] | None:
+            return next((r for r in runs if r["run_id"] == run_id), None)
 
-        async def replace_existing_baseline_for_version_topology(
+        async def replace_existing_baseline_for_version_mode(
             self, **_: Any
         ) -> tuple[list[str], int]:
             return [], 0
 
         async def update_run_baseline(self, *, run_id: str, baseline: bool) -> int:
-            for d in docs:
-                if d["run_id"] == run_id:
-                    d["baseline"] = baseline
+            for r in runs:
+                if r["run_id"] == run_id:
+                    r["is_baseline"] = baseline
             return 1
 
     captured: list[DomainEvent] = []

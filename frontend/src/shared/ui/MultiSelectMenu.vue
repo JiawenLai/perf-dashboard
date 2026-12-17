@@ -68,11 +68,11 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
     <button
       type="button"
-      class="flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors"
+      class="flex w-full items-center justify-between gap-2 rounded-[var(--r-sm)] border px-2.5 py-1.5 text-left text-xs transition-colors"
       :class="
         modelValue.length > 0
-          ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)]/60 font-medium text-[var(--ink-primary)]'
-          : 'border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+          ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] font-medium text-[var(--ink-primary)]'
+          : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
       "
       @click="open = !open"
     >
@@ -82,7 +82,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
     <div
       v-if="open"
-      class="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-white p-1 shadow-lg"
+      class="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-[var(--r-md)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 shadow-lg"
     >
       <div
         v-if="options.length === 0"

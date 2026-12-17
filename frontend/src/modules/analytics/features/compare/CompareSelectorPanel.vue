@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { NButton, NSelect, type SelectOption } from 'naive-ui'
 import { ArrowLeftRight, Plus, Sparkles, X } from 'lucide-vue-next'
 import type { ComparePreset, PerfSeries } from '@/modules/analytics/types/analytics'
 import { SERIES_PALETTE } from '@/shared/utils/format'
@@ -46,7 +47,7 @@ interface RunGroup {
 const runGroups = computed<RunGroup[]>(() => {
   const map = new Map<string, PerfSeries[]>()
   for (const s of series) {
-    const rid = s.run_id || s.execution_id
+    const rid = s.run_id
     const list = map.get(rid)
     if (list) list.push(s)
     else map.set(rid, [s])
@@ -66,9 +67,7 @@ const runGroups = computed<RunGroup[]>(() => {
 const seriesMap = computed(() => new Map(series.map((s) => [s.series_key, s])))
 
 const baselineSeries = computed(() => seriesMap.value.get(baselineKey) ?? null)
-const baselineRunId = computed(
-  () => baselineSeries.value?.run_id || baselineSeries.value?.execution_id || '',
-)
+const baselineRunId = computed(() => baselineSeries.value?.run_id || '')
 const baselineRunItems = computed(
   () => runGroups.value.find((g) => g.runId === baselineRunId.value)?.items ?? [],
 )
@@ -79,12 +78,13 @@ function sameScenario(a: PerfSeries | null | undefined, b: PerfSeries): boolean 
   return (
     detectScenarioType(a.access_path, a.router_type) ===
       detectScenarioType(b.access_path, b.router_type) &&
+    a.router_algorithm === b.router_algorithm &&
     a.token_ratio === b.token_ratio
   )
 }
 
 function runOptionText(g: RunGroup): string {
-  const tag = g.baseline ? '基线' : '临时'
+  const tag = g.baseline ? '基线' : '候选'
   return `${g.runId} · ${g.version ?? '-'} ${g.topology} [${tag}]`
 }
 
@@ -100,8 +100,7 @@ function getTargetSeries(key: string): PerfSeries | null {
 }
 
 function getTargetRunId(key: string): string {
-  const s = getTargetSeries(key)
-  return s?.run_id || s?.execution_id || ''
+  return getTargetSeries(key)?.run_id || ''
 }
 
 function getTargetRunItems(key: string): PerfSeries[] {
@@ -125,60 +124,83 @@ const canAddMore = computed(() => {
   return series.some((s) => !used.has(s.series_key))
 })
 
+const baselineRunSelectOptions = computed<SelectOption[]>(() =>
+  runGroups.value.map((grp) => ({ label: runOptionText(grp), value: grp.runId })),
+)
+
+const baselineScenarioSelectOptions = computed<SelectOption[]>(() =>
+  baselineRunItems.value.map((item) => ({
+    label: formatScenarioShort(item),
+    value: item.series_key,
+  })),
+)
+
+function targetRunSelectOptions(idx: number): SelectOption[] {
+  return runGroups.value.map((grp) => ({
+    label: runOptionText(grp),
+    value: grp.runId,
+    disabled: grp.items.every(
+      (i) =>
+        i.series_key === baselineKey ||
+        targetKeys.some((k, kIdx) => kIdx !== idx && k === i.series_key),
+    ),
+  }))
+}
+
+function targetScenarioSelectOptions(tKey: string, idx: number): SelectOption[] {
+  return getTargetRunItems(tKey).map((item) => ({
+    label: `${formatScenarioShort(item)}${sameScenario(baselineSeries.value, item) ? ' (同场景)' : ''}`,
+    value: item.series_key,
+    disabled:
+      item.series_key === baselineKey ||
+      targetKeys.some((k, kIdx) => kIdx !== idx && k === item.series_key),
+  }))
+}
+
 function slotLetter(idx: number): string {
-  return String.fromCharCode(66 + idx) // B, C, D
+  return String.fromCharCode(66 + idx)
 }
 </script>
 
 <template>
-  <section class="bench-panel p-4 space-y-3.5">
-    <!-- Clean A vs B(C/D) Selector Row -->
+  <section class="bench-panel space-y-3.5 p-4">
     <div class="flex flex-col gap-3 lg:flex-row lg:items-start">
-      <!-- Baseline A Card -->
-      <div class="flex-1 rounded-xl border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)]/30 p-3">
+      <!-- Baseline A Slot -->
+      <div class="flex-1 rounded-[var(--r-md)] border border-[var(--border-hairline)] border-l-[3px] border-l-[var(--accent-cobalt)] bg-[var(--bg-subtle)] p-3">
         <div class="mb-1.5 flex items-center justify-between">
           <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--accent-cobalt)]">
-            <span class="h-2.5 w-2.5 rounded-full bg-[var(--accent-cobalt)]" />
+            <span class="h-2 w-2 rounded-full bg-[var(--accent-cobalt)]" />
             基准轮次 A
           </span>
-          <span
-            v-if="baselineSeries"
-            class="font-mono-num text-[11px] text-[var(--ink-muted)]"
-          >
+          <span v-if="baselineSeries" class="font-mono-num text-[11px] text-[var(--ink-muted)]">
             并发 [{{ baselineSeries.concurrencies.join('/') }}]
           </span>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <select
-            :value="baselineRunId"
-            aria-label="选择基准轮次 A"
-            class="min-w-[200px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1.5 font-mono-num text-xs font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
-            @change="onSelectBaselineRun(($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="grp in runGroups" :key="grp.runId" :value="grp.runId">
-              {{ runOptionText(grp) }}
-            </option>
-          </select>
+          <NSelect
+            :value="baselineRunId || null"
+            :options="baselineRunSelectOptions"
+            size="small"
+            filterable
+            placeholder="选择基准轮次 A"
+            class="min-w-[200px] flex-1 font-mono-num"
+            @update:value="(v: string) => onSelectBaselineRun(v)"
+          />
 
-          <select
+          <NSelect
             v-if="baselineRunItems.length > 1"
-            :value="baselineKey"
-            aria-label="选择基准场景"
-            class="rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
-            @change="emit('update:baselineKey', ($event.target as HTMLSelectElement).value)"
-          >
-            <option
-              v-for="item in baselineRunItems"
-              :key="item.series_key"
-              :value="item.series_key"
-            >
-              {{ formatScenarioShort(item) }}
-            </option>
-          </select>
+            :value="baselineKey || null"
+            :options="baselineScenarioSelectOptions"
+            size="small"
+            filterable
+            placeholder="选择基准场景"
+            class="min-w-[180px] flex-1"
+            @update:value="(v: string) => emit('update:baselineKey', v)"
+          />
           <span
             v-else-if="baselineSeries"
-            class="rounded-lg bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)]"
+            class="rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]"
           >
             {{ formatScenarioShort(baselineSeries) }}
           </span>
@@ -187,14 +209,16 @@ function slotLetter(idx: number): string {
 
       <!-- Swap Button -->
       <div class="flex items-center justify-center lg:pt-6">
-        <button
-          type="button"
-          class="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] shadow-xs transition-all hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+        <NButton
+          size="small"
+          secondary
           title="互换基准 A 与对比 B"
           @click="emit('swap')"
         >
-          <ArrowLeftRight class="h-4 w-4" />
-        </button>
+          <template #icon>
+            <ArrowLeftRight class="h-3.5 w-3.5" />
+          </template>
+        </NButton>
       </div>
 
       <!-- Target B / C / D Slots -->
@@ -202,28 +226,25 @@ function slotLetter(idx: number): string {
         <div
           v-for="(tKey, idx) in targetKeys"
           :key="`${idx}-${tKey}`"
-          class="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]/70 p-3"
+          class="rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3"
         >
           <div class="mb-1.5 flex items-center justify-between">
             <span class="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
               <span
-                class="h-2.5 w-2.5 rounded-full"
+                class="h-2 w-2 rounded-full"
                 :style="{ backgroundColor: SERIES_PALETTE[(idx + 1) % SERIES_PALETTE.length] }"
               />
               对比轮次 {{ slotLetter(idx) }}
             </span>
 
             <div class="flex items-center gap-2">
-              <span
-                v-if="getTargetSeries(tKey)"
-                class="font-mono-num text-[11px] text-[var(--ink-muted)]"
-              >
+              <span v-if="getTargetSeries(tKey)" class="font-mono-num text-[11px] text-[var(--ink-muted)]">
                 并发 [{{ getTargetSeries(tKey)!.concurrencies.join('/') }}]
               </span>
               <button
                 v-if="targetKeys.length > 1"
                 type="button"
-                class="rounded p-0.5 text-[var(--ink-muted)] hover:bg-white hover:text-[var(--status-fail)]"
+                class="rounded-[var(--r-sm)] p-0.5 text-[var(--ink-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--status-fail)]"
                 title="移除该对比组"
                 @click="emit('removeTargetAt', idx)"
               >
@@ -233,50 +254,29 @@ function slotLetter(idx: number): string {
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <select
-              :value="getTargetRunId(tKey)"
-              :aria-label="`选择对比轮次 ${slotLetter(idx)}`"
-              class="min-w-[200px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1.5 font-mono-num text-xs font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
-              @change="onSelectTargetRun(idx, ($event.target as HTMLSelectElement).value)"
-            >
-              <option
-                v-for="grp in runGroups"
-                :key="grp.runId"
-                :value="grp.runId"
-                :disabled="
-                  grp.items.every(
-                    (i) =>
-                      i.series_key === baselineKey ||
-                      targetKeys.some((k, kIdx) => kIdx !== idx && k === i.series_key),
-                  )
-                "
-              >
-                {{ runOptionText(grp) }}
-              </option>
-            </select>
+            <NSelect
+              :value="getTargetRunId(tKey) || null"
+              :options="targetRunSelectOptions(idx)"
+              size="small"
+              filterable
+              :placeholder="`选择对比轮次 ${slotLetter(idx)}`"
+              class="min-w-[200px] flex-1 font-mono-num"
+              @update:value="(v: string) => onSelectTargetRun(idx, v)"
+            />
 
-            <select
+            <NSelect
               v-if="getTargetRunItems(tKey).length > 1"
-              :value="tKey"
-              :aria-label="`选择对比场景 ${slotLetter(idx)}`"
-              class="rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
-              @change="emit('setTargetAt', idx, ($event.target as HTMLSelectElement).value)"
-            >
-              <option
-                v-for="item in getTargetRunItems(tKey)"
-                :key="item.series_key"
-                :value="item.series_key"
-                :disabled="
-                  item.series_key === baselineKey ||
-                  targetKeys.some((k, kIdx) => kIdx !== idx && k === item.series_key)
-                "
-              >
-                {{ formatScenarioShort(item) }}{{ sameScenario(baselineSeries, item) ? ' (同场景)' : '' }}
-              </option>
-            </select>
+              :value="tKey || null"
+              :options="targetScenarioSelectOptions(tKey, idx)"
+              size="small"
+              filterable
+              :placeholder="`选择对比场景 ${slotLetter(idx)}`"
+              class="min-w-[180px] flex-1"
+              @update:value="(v: string) => emit('setTargetAt', idx, v)"
+            />
             <span
               v-else-if="getTargetSeries(tKey)"
-              class="rounded-lg bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)]"
+              class="rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]"
             >
               {{ formatScenarioShort(getTargetSeries(tKey)!) }}
             </span>
@@ -286,7 +286,7 @@ function slotLetter(idx: number): string {
         <button
           v-if="canAddMore"
           type="button"
-          class="inline-flex items-center gap-1 rounded-lg border border-dashed border-[var(--border-strong)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+          class="btn-secondary border-dashed px-3 py-1.5 text-xs"
           @click="emit('addTarget')"
         >
           <Plus class="h-3.5 w-3.5" />
@@ -295,7 +295,7 @@ function slotLetter(idx: number): string {
       </div>
     </div>
 
-    <!-- Subtle Bottom Strip: Quick Presets + Baseline-only Toggle -->
+    <!-- Bottom Strip: Quick Presets + Baseline-only Toggle -->
     <div
       v-if="presets.length > 0"
       class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-xs"
@@ -309,11 +309,11 @@ function slotLetter(idx: number): string {
           v-for="preset in presets"
           :key="preset.id"
           type="button"
-          class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all"
+          class="rounded-[var(--r-sm)] border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
           :class="
             activePresetId === preset.id
-              ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:bg-white hover:text-[var(--ink-primary)]'
+              ? 'border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]'
+              : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
           "
           :title="preset.description"
           @click="emit('applyPreset', preset)"

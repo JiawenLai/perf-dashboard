@@ -55,7 +55,7 @@ execution_module = BackendModule(
 ## 2. 前端扩展：新增一个业务功能模块
 
 ### 步骤 1：创建模块目录
-在 `frontend/src/modules/<domain>/` 下创建垂直切片目录：
+在 `frontend/src/modules/<domain>/` 下创建垂直切片目录（基础交互控件统一按需引入 `naive-ui` 组件，严禁使用外部 CDN 链接加载库或字体，确保内网纯离线构建）：
 
 ```text
 frontend/src/modules/<domain>/

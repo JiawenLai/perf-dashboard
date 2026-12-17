@@ -1,9 +1,21 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PERF//BENCH — 性能测试与分析平台</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="ACG 与 LLM 性能基准测试、容量边界矩阵、多基线对比与单请求 16 点微秒生命周期排障平台" />
+    <meta name="theme-color" content="#f4f4f5" />
+    <title>PERF//BENCH — ACG / LLM 性能测试与分析平台</title>
+    <script>
+      try {
+        var t = localStorage.getItem('perf-platform-theme')
+        if (t === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark')
+          var m = document.querySelector('meta[name="theme-color"]')
+          if (m) m.setAttribute('content', '#0b0e14')
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

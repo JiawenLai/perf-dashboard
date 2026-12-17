@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     mongo_db: str = "perf_db"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     enabled_modules: str = ""
+    trace_storage_dir: str = str(Path(__file__).resolve().parents[3] / "data" / "traces")
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -53,7 +53,7 @@ export function useBaselineArchive() {
     error.value = null
     try {
       const [runsRes, recRes] = await Promise.all([
-        fetchRuns(false),
+        fetchRuns({ includeStats: true }),
         fetchRecords({
           ...createDefaultFilters(),
           scope: 'all',
@@ -75,7 +75,7 @@ export function useBaselineArchive() {
     const versionSet = new Set<string>()
     for (const r of allRuns.value) {
       if (r.primary_version) versionSet.add(r.primary_version)
-      for (const v of r.versions) versionSet.add(v)
+      if (r.primary_version) versionSet.add(r.primary_version)
     }
 
     const sortedAsc = Array.from(versionSet).sort(compareVersionsAsc)
@@ -83,10 +83,10 @@ export function useBaselineArchive() {
     // First compute raw single/cluster official & candidates per version in ascending order
     const rawItems = sortedAsc.map((version) => {
       const runsForVer = allRuns.value.filter(
-        (r) => r.primary_version === version || r.versions.includes(version),
+        (r) => r.primary_version === version,
       )
-      const singleRuns = runsForVer.filter((r) => r.node_counts.every((n) => n === 1))
-      const clusterRuns = runsForVer.filter((r) => r.node_counts.some((n) => n > 1))
+      const singleRuns = runsForVer.filter((r) => r.deploy_mode === 'single')
+      const clusterRuns = runsForVer.filter((r) => r.deploy_mode === 'cluster')
 
       const singleOfficial = singleRuns.find((r) => r.baseline) ?? null
       const clusterOfficial = clusterRuns.find((r) => r.baseline) ?? null

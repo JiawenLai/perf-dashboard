@@ -38,7 +38,7 @@ export function useBaselineCompare(options: CompareInitOptions = {}) {
   )
 
   function seriesByRun(list: PerfSeries[], runId: string): PerfSeries[] {
-    return list.filter((s) => (s.run_id || s.execution_id) === runId)
+    return list.filter((s) => s.run_id === runId)
   }
 
   function applyInitialRuns(list: PerfSeries[], runIds: string[]): boolean {
@@ -54,7 +54,7 @@ export function useBaselineCompare(options: CompareInitOptions = {}) {
       if (!isBaselineRun) {
         for (const cand of targetRunSeries) {
           const matchingBase = list.find(
-            (s) => s.baseline && (s.run_id || s.execution_id) !== cleaned[0] && sameScenario(s, cand),
+            (s) => s.baseline && s.run_id !== cleaned[0] && sameScenario(s, cand),
           )
           if (matchingBase) {
             baselineKey.value = matchingBase.series_key

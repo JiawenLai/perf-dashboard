@@ -28,6 +28,7 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks: {
             echarts: ['echarts'],
+            'naive-ui': ['naive-ui'],
           },
         },
       },

@@ -17,7 +17,7 @@ export const analyticsModule: PlatformModule = {
         to: '/',
         icon: Layers,
         description: '浏览压测轮次、下钻场景透视矩阵与标注基线',
-        matchRouteNames: ['runs', 'run-detail'],
+        matchRouteNames: ['runs', 'run-detail', 'benchmark-detail'],
       },
       {
         id: 'baselines',
@@ -55,7 +55,17 @@ export const analyticsModule: PlatformModule = {
       meta: {
         moduleId: 'analytics',
         title: '轮次详情',
-        subtitle: '单轮压测场景矩阵、并发曲线与明细抽屉',
+        subtitle: '单轮压测 SLO 概览、全量明细、场景矩阵与趋势曲线',
+      },
+    },
+    {
+      path: '/runs/:runId/benchmarks/:benchmarkId',
+      name: 'benchmark-detail',
+      component: () => import('@/modules/analytics/features/runs/BenchmarkDetailView.vue'),
+      meta: {
+        moduleId: 'analytics',
+        title: '并发档位详情',
+        subtitle: '单工况点 ACG 两段耗时、10s 时序与单请求 16 点微秒生命周期',
       },
     },
     {

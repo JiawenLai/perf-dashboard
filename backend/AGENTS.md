@@ -16,11 +16,15 @@
     - `service.py`：核心业务计算与规则编排。
     - `repository.py`：数据查询与持久化边界（仅访问本模块数据）。
     - `schemas.py`：强类型 Pydantic v2 模型（前后端权威契约）。
+    - `trace_loader.py`（`analytics`）：基于 DuckDB `:memory:` 参数化 SQL 的服务端 Parquet 单请求按需分页检索（兼容 `.jsonl` / `.jsonl.gz` 兜底），并通过 `resolve_trace_file_path` 防止路径穿越。
     - `module.py`：导出 `BackendModule` 实例，并在 `app/modules/registry.py` 注册。
 - 新增功能模块前请先阅读 `docs/extending.md`；跨模块协作通过 `service` 或 `EventBus` 解耦，禁止直连其他模块 Repository。
 - `analytics` 模块红线：
-  - 所有涉及 `scope`（`DataScope`）的查询，必须先通过 `modules/analytics/repository.py` 中的 `SCOPE_TO_COLLECTION` 白名单映射后再访问集合或视图。
-  - 遵守数据库写操作边界：仅允许 `update_run_baseline` 与 `replace_existing_baseline_for_version_topology` 写入 `perf_latency`，且只能更新 `baseline` 字段。
+  - 仅包含 `perf_runs` 与 `perf_benchmarks` 两张集合：
+    - `GET /api/v1/runs` 传入 `page` 分页时默认 `include_stats=false`，**仅查 `perf_runs` 单表**（不关联 `perf_benchmarks`）。
+    - `perf_benchmarks` 列表查询投影 `{ time_buckets: 0, by_node: 0 }`；全量单请求持久化在 `TRACE_STORAGE_DIR` 的 Zstd `.parquet`（兼容 `.jsonl.gz`）文件中，经 `asyncio.to_thread` + DuckDB 按需分页加载。
+  - SLO 口径：`perf_runs.slo` 以**过 ACG 消耗 P90（`p90_acg_overhead_ms = (req_to_mock.p90 + resp_to_perf.p90) / 1000`）+ `success_rate_min`** 判定（直连 Mock 跳过过 ACG 耗时校验，仅校验成功率）。
+  - 遵守数据库写操作边界：仅允许 `update_run_baseline` 与 `replace_existing_baseline_for_version_mode` 写入 `perf_runs`，且只能更新 `is_baseline` 字段。
 - 测试说明：
   - `tests/test_perf_service.py`、`tests/test_baseline_marking.py` 与 `tests/test_platform_framework.py` 为纯离线单测/Mock 测试。
   - `tests/test_api.py` 为实时集成测试，会直接查询 `.env` 指向的 MongoDB 实例。

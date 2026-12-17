@@ -52,7 +52,7 @@ function compareWithPrev(slot: VersionBaselineSlot) {
 
 function sloBadge(run: RunSummary): { text: string; passedAll: boolean } {
   const total = run.slo_pass_count + run.slo_fail_count
-  if (total === 0) return { text: `${run.record_count} 条`, passedAll: true }
+  if (total === 0) return { text: `${run.record_count} 点`, passedAll: true }
   return {
     text: `${run.slo_pass_count}/${total} 达标`,
     passedAll: run.slo_fail_count === 0,
@@ -61,7 +61,7 @@ function sloBadge(run: RunSummary): { text: string; passedAll: boolean } {
 
 async function onBaselineUpdated(res: SetRunBaselineResponse) {
   editingBaselineRun.value = null
-  const topo = res.topology === 'single' ? '单机' : '集群'
+  const topo = res.deploy_mode === 'cluster' ? '3节点集群' : '单节点'
   if (res.baseline) {
     const replacedText =
       res.replaced_run_ids.length > 0
@@ -79,41 +79,41 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
 </script>
 
 <template>
-  <div class="space-y-5">
-    <!-- Top Summary Banner -->
-    <section class="verdict-banner px-5 py-4" :class="{ 'opacity-65': loading }">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+  <div class="space-y-4">
+    <!-- Top Single-Level Header + Divided KPI Strip -->
+    <section class="bench-panel overflow-hidden" :class="{ 'opacity-70': loading }">
+      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] px-5 py-3.5">
         <div>
           <div class="flex items-center gap-2">
-            <BookmarkCheck class="h-5 w-5 text-[var(--accent-amber)]" />
-            <h1 class="font-display text-lg font-bold tracking-tight text-[var(--ink-primary)]">
+            <BookmarkCheck class="h-4 w-4 text-[var(--accent-amber)]" />
+            <h1 class="font-display text-base font-bold text-[var(--ink-primary)]">
               版本基线档案
             </h1>
           </div>
-          <p class="mt-1 text-xs text-[var(--ink-secondary)]">
-            每个产品版本维护「单机基线」与「集群基线」官方槽位；标注后自动纳入下方跨版本性能演进趋势
+          <p class="mt-0.5 text-xs text-[var(--ink-muted)]">
+            每个产品版本维护「单节点基线 (1N)」与「3节点集群基线 (3N)」两个官方槽位，自动纳入下方跨版本演进趋势
           </p>
         </div>
+      </div>
 
-        <div class="grid grid-cols-3 gap-2.5 lg:shrink-0">
-          <div class="rounded-xl border border-[var(--border-hairline)] bg-white px-3.5 py-2.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">已建档版本</div>
-            <div class="mt-0.5 font-mono-num text-lg font-bold text-[var(--ink-primary)]">
-              {{ stats.archivedVersions }}
-              <span class="text-xs font-normal text-[var(--ink-muted)]">/ {{ stats.totalVersions }}</span>
-            </div>
+      <div class="grid grid-cols-3 divide-x divide-[var(--border-hairline)]">
+        <div class="px-5 py-3">
+          <div class="text-[11px] text-[var(--ink-muted)]">已建档版本</div>
+          <div class="mt-0.5 font-mono-num text-lg font-bold text-[var(--ink-primary)]">
+            {{ stats.archivedVersions }}
+            <span class="text-xs font-normal text-[var(--ink-muted)]">/ {{ stats.totalVersions }}</span>
           </div>
-          <div class="rounded-xl border border-[var(--border-hairline)] bg-white px-3.5 py-2.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">单机基线</div>
-            <div class="mt-0.5 font-mono-num text-lg font-bold text-[var(--accent-cobalt)]">
-              {{ stats.singleCount }}
-            </div>
+        </div>
+        <div class="px-5 py-3">
+          <div class="text-[11px] text-[var(--ink-muted)]">单节点基线 (1N)</div>
+          <div class="mt-0.5 font-mono-num text-lg font-bold text-[var(--accent-cobalt)]">
+            {{ stats.singleCount }}
           </div>
-          <div class="rounded-xl border border-[var(--border-hairline)] bg-white px-3.5 py-2.5">
-            <div class="text-[11px] text-[var(--ink-muted)]">集群基线</div>
-            <div class="mt-0.5 font-mono-num text-lg font-bold text-[var(--accent-violet)]">
-              {{ stats.clusterCount }}
-            </div>
+        </div>
+        <div class="px-5 py-3">
+          <div class="text-[11px] text-[var(--ink-muted)]">3节点集群基线 (3N)</div>
+          <div class="mt-0.5 font-mono-num text-lg font-bold text-[var(--accent-teal)]">
+            {{ stats.clusterCount }}
           </div>
         </div>
       </div>
@@ -121,7 +121,8 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
 
     <div
       v-if="noticeMessage"
-      class="flex items-center gap-2 rounded-xl border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)] px-4 py-2.5 text-xs font-medium text-[var(--status-pass)]"
+      role="status"
+      class="flex items-center gap-2 rounded-[var(--r-md)] border border-[var(--status-pass)]/30 bg-[var(--status-pass-soft)] px-4 py-2.5 text-xs font-medium text-[var(--status-pass)]"
     >
       <CheckCircle2 class="h-4 w-4 shrink-0" />
       <span>{{ noticeMessage }}</span>
@@ -130,7 +131,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
     <div
       v-if="error"
       role="alert"
-      class="rounded-xl border border-[var(--status-fail)] bg-[var(--status-fail-soft)] px-4 py-3 text-xs text-[var(--status-fail)]"
+      class="rounded-[var(--r-md)] border border-[var(--status-fail)] bg-[var(--status-fail-soft)] px-4 py-3 text-xs text-[var(--status-fail)]"
     >
       加载基线档案失败：{{ error }}
     </div>
@@ -149,48 +150,44 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
         :key="verItem.version"
         class="bench-panel overflow-hidden"
       >
-        <!-- Version Header -->
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/55 px-5 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-2.5">
           <div class="flex items-center gap-2.5">
-            <span class="font-mono-num text-base font-bold text-[var(--ink-primary)]">
+            <span class="font-mono-num text-sm font-bold text-[var(--ink-primary)]">
               {{ verItem.version }}
             </span>
             <span
               v-if="verItem.completeness === 'complete'"
-              class="rounded-full bg-[var(--status-pass-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--status-pass)]"
+              class="rounded-[var(--r-sm)] px-2 py-0.5 text-[11px] font-semibold"
+              style="background: var(--status-pass-soft); color: var(--status-pass)"
             >
-              单机 + 集群基线齐备
+              单节点 + 3节点集群基线齐备
             </span>
             <span
               v-else-if="verItem.completeness === 'partial'"
-              class="rounded-full bg-[var(--accent-amber-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-amber)]"
+              class="rounded-[var(--r-sm)] px-2 py-0.5 text-[11px] font-semibold"
+              style="background: var(--accent-amber-soft); color: var(--accent-amber)"
             >
               部分基线已标注
             </span>
             <span
               v-else
-              class="rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]"
+              class="rounded-[var(--r-sm)] bg-[var(--bg-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]"
             >
               待标注基线
             </span>
           </div>
         </div>
 
-        <!-- 2 Side-by-Side Slots: Single Instance vs Cluster -->
-        <div class="grid grid-cols-1 gap-4 p-5 lg:grid-cols-2">
-          <!-- Slot Renderer (Single & Cluster) -->
+        <!-- 2 Side-by-Side Slots (Divided flat grid, no card-in-card) -->
+        <div class="grid grid-cols-1 divide-y divide-[var(--border-hairline)] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
           <div
             v-for="slotDef in [
-              { key: 'single', label: '单机基线 (1N)', icon: Cpu, slot: verItem.single },
-              { key: 'cluster', label: '集群基线 (Multi-N)', icon: Server, slot: verItem.cluster },
+              { key: 'single', label: '单节点基线 (1N)', icon: Cpu, slot: verItem.single },
+              { key: 'cluster', label: '3节点集群基线 (3N)', icon: Server, slot: verItem.cluster },
             ]"
             :key="slotDef.key"
-            class="flex flex-col justify-between rounded-xl border p-4 transition-all"
-            :class="
-              slotDef.slot.official
-                ? 'border-[var(--border-hairline)] bg-white shadow-xs'
-                : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/45'
-            "
+            class="flex flex-col justify-between p-4"
+            :class="slotDef.slot.official ? 'bg-[var(--bg-surface)]' : 'bg-[var(--bg-subtle)]/50'"
           >
             <!-- Official Baseline Present -->
             <template v-if="slotDef.slot.official">
@@ -205,20 +202,23 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                       <span class="text-xs font-bold text-[var(--ink-primary)]">
                         {{ slotDef.label }}
                       </span>
-                      <span class="rounded bg-[var(--accent-amber-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-amber)]">
+                      <span
+                        class="rounded-[var(--r-sm)] px-1.5 py-0.5 text-[10px] font-semibold"
+                        style="background: var(--accent-amber-soft); color: var(--accent-amber)"
+                      >
                         官方基线
                       </span>
                     </div>
                     <div class="mt-1 font-mono-num text-xs font-semibold text-[var(--ink-secondary)]">
                       {{ slotDef.slot.official.run_id }}
                       <span class="font-normal text-[var(--ink-muted)]">
-                        · {{ formatRunTopologyCn(slotDef.slot.official) }} · {{ slotDef.slot.official.primary_date_version ?? '-' }}
+                        · {{ formatRunTopologyCn(slotDef.slot.official) }} · {{ slotDef.slot.official.build_info.build_time ?? '-' }}
                       </span>
                     </div>
                   </div>
 
                   <span
-                    class="rounded-md px-2 py-0.5 font-mono-num text-[11px] font-bold"
+                    class="rounded-[var(--r-sm)] px-2 py-0.5 font-mono-num text-[11px] font-bold"
                     :style="{
                       backgroundColor: sloBadge(slotDef.slot.official).passedAll
                         ? 'var(--status-pass-soft)'
@@ -233,7 +233,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                 </div>
 
                 <!-- Metrics & Scenarios -->
-                <div class="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-[var(--bg-canvas)] px-3 py-2.5 text-xs">
+                <div class="mt-3 grid grid-cols-3 gap-2 rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-xs">
                   <div>
                     <div class="text-[10.5px] text-[var(--ink-muted)]">最优 P90 TTFT</div>
                     <div class="mt-0.5 font-mono-num text-sm font-bold text-[var(--ink-primary)]">
@@ -247,12 +247,12 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                     </div>
                   </div>
                   <div>
-                    <div class="text-[10.5px] text-[var(--ink-muted)]">覆盖类型</div>
+                    <div class="text-[10.5px] text-[var(--ink-muted)]">覆盖路由</div>
                     <div class="mt-1 flex flex-wrap gap-1">
                       <span
                         v-for="st in detectRunScenarioTypes(slotDef.slot.official)"
                         :key="st"
-                        class="rounded px-1.5 py-0.2 text-[10px] font-semibold"
+                        class="rounded-[var(--r-sm)] px-1.5 py-0.2 text-[10px] font-semibold"
                         :style="{
                           backgroundColor: getScenarioMetaByType(st).bg,
                           color: getScenarioMetaByType(st).color,
@@ -268,42 +268,42 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
               <!-- Slot Action Bar -->
               <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
                 <span class="font-mono-num text-[11px] text-[var(--ink-muted)]">
-                  {{ slotDef.slot.official.models.join(', ') || '-' }} · {{ slotDef.slot.official.token_ratios.join(' / ') }}
+                  {{ slotDef.slot.official.token_ratios.join(' / ') || '-' }}
                 </span>
 
                 <div class="flex flex-wrap items-center gap-1.5">
                   <button
                     v-if="slotDef.slot.prevOfficial"
                     type="button"
-                    class="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-cobalt)]/35 bg-[var(--accent-cobalt-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt)] hover:text-white"
+                    class="btn-secondary px-2.5 py-1 text-[11px]"
                     @click="compareWithPrev(slotDef.slot)"
                   >
-                    <GitCompareArrows class="h-3 w-3" />
+                    <GitCompareArrows class="h-3 w-3 text-[var(--accent-cobalt)]" />
                     对比 {{ slotDef.slot.prevOfficial.primary_version }}
                   </button>
 
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:border-[var(--status-fail)] hover:text-[var(--status-fail)]"
+                    class="btn-secondary px-2.5 py-1 text-[11px]"
                     @click="editingBaselineRun = slotDef.slot.official"
                   >
-                    <BookmarkX class="h-3 w-3" />
+                    <BookmarkX class="h-3 w-3 text-[var(--status-fail)]" />
                     取消基线
                   </button>
 
                   <button
                     type="button"
-                    class="inline-flex items-center gap-1 rounded-lg bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                    class="btn-primary px-2.5 py-1 text-[11px]"
                     @click="openRunDetail(slotDef.slot.official!.run_id)"
                   >
-                    看报告
+                    报告
                     <ArrowRight class="h-3 w-3" />
                   </button>
                 </div>
               </div>
             </template>
 
-            <!-- Empty Slot (Unmarked, shows candidate runs if any!) -->
+            <!-- Empty Slot -->
             <template v-else>
               <div>
                 <div class="flex items-center justify-between">
@@ -316,20 +316,17 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                       {{ slotDef.label }}
                     </span>
                   </div>
-                  <span class="text-[11px] text-[var(--ink-muted)]">暂未标注</span>
+                  <span class="text-[11px] text-[var(--ink-muted)]">待标注</span>
                 </div>
 
-                <div
-                  v-if="slotDef.slot.candidates.length > 0"
-                  class="mt-3 space-y-2"
-                >
+                <div v-if="slotDef.slot.candidates.length > 0" class="mt-3 space-y-2">
                   <div class="text-[11px] text-[var(--ink-muted)]">
                     本版本已有候选测试轮次，可直接设为基线：
                   </div>
                   <div
                     v-for="cand in slotDef.slot.candidates"
                     :key="cand.run_id"
-                    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-white px-3 py-2 text-xs"
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 text-xs"
                   >
                     <div class="min-w-0">
                       <div class="truncate font-mono-num font-semibold text-[var(--ink-primary)]">
@@ -342,14 +339,14 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                     <div class="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"
-                        class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        class="btn-secondary px-2 py-1 text-[11px]"
                         @click="openRunDetail(cand.run_id)"
                       >
                         详情
                       </button>
                       <button
                         type="button"
-                        class="inline-flex items-center gap-1 rounded-lg bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                        class="btn-primary px-2.5 py-1 text-[11px]"
                         @click="editingBaselineRun = cand"
                       >
                         <BookmarkPlus class="h-3 w-3" />
@@ -359,11 +356,8 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                   </div>
                 </div>
 
-                <div
-                  v-else
-                  class="mt-4 text-center text-xs text-[var(--ink-muted)]"
-                >
-                  暂无 {{ verItem.version }} 的{{ slotDef.key === 'single' ? '单机' : '集群' }}压测记录
+                <div v-else class="mt-4 text-center text-xs text-[var(--ink-muted)]">
+                  暂无 {{ verItem.version }} 的{{ slotDef.key === 'single' ? '单节点' : '3节点集群' }}压测记录
                 </div>
               </div>
             </template>
@@ -380,7 +374,9 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
 
     <RecordDetailDrawer
       :record="selectedRecord"
+      :siblings="baselineRecords"
       @close="selectedRecord = null"
+      @select="(r) => (selectedRecord = r)"
     />
 
     <BaselineMarkModal

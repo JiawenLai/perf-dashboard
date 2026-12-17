@@ -1,6 +1,13 @@
 # 前端开发规范（`frontend/`）
 
-- 技术栈：Vue 3（`<script setup lang="ts">`）+ 严格 TypeScript + Vue Router 4 + Vite + Tailwind CSS v4 + ECharts。
+- 技术栈：Vue 3（`<script setup lang="ts">`）+ 严格 TypeScript + Vue Router 4 + Vite + **Naive UI (`naive-ui`)** + Tailwind CSS v4 + ECharts + Lucide Vue。
+- **UI 组件库与内网离线红线**：
+  - 所有基础交互控件（下拉选择 `NSelect`、输入框 `NInput`、按钮 `NButton`、分段单选 `NRadioGroup`/`NRadioButton`、复选框 `NCheckbox`、分页 `NPagination`、弹窗 `NModal`、抽屉 `NDrawer`、标签 `NTag`、提示 `NTooltip` / `NAlert` / `useMessage` 等）统一优先使用 **Naive UI**，禁止再手写原生 `<select>` 或自建 Teleport 弹窗/抽屉。
+  - **按需显式引入**：每个组件文件直接 `import { NSelect, NButton, ... } from 'naive-ui'`，严禁全局 `app.use(naive)` 以保持 Tree-shaking 与可控包体积；Vite `manualChunks` 已将 `naive-ui` 与 `echarts` 独立分包。
+  - **Tailwind v4 优先级注意**：Naive UI 的 `.n-select { width: 100%; }` 未包在 `@layer` 中，优先级高于 Tailwind v4 `@layer utilities` 的 `w-[...]`；因此给 `NSelect`、`NInput` 设固定宽度时必须用内联 `style="width: 152px"`（而非 `class="w-[152px]"`）。
+  - **NPopover 嵌套 NDatePicker 注意**：当 `NPopover` 内嵌日期面板（如 `GrafanaTimeRangePicker.vue`）时，需使用 `trigger="manual"` 并在 `@clickoutside` 中忽略 `.n-date-panel` / `.v-binder-follower-container`，防止点击日历误关弹层。
+  - **统一主题覆写**：应用根节点 `src/App.vue` 通过 `NConfigProvider`（中文 `zhCN` / `dateZhCN` + `NMessageProvider` + `NDialogProvider`）消费 `src/core/theme/naiveTheme.ts` 中的 `lightThemeOverrides` / `darkThemeOverrides`，并与 `platformStore.theme` 实时联动。
+  - **严格内网离线部署**：**严禁**在 `index.html`、CSS 或代码中通过任何外网 URL / CDN（包括 Google Fonts、`unpkg`、`jsdelivr` 等）引入组件库、字体或图标；全部依赖须通过 `pnpm` 锁定至 `package.json` 与 `pnpm-lock.yaml` 并随 Vite 构建完整打包进 `dist/`，字体仅使用本地系统字体栈。
 - 遵循 Vue 3.5+ 响应式最佳实践：
   - 基础类型、整体替换的不可变数据对象、以及 ECharts 实例优先使用 `shallowRef()`。
   - 过滤/格式化后的派生视图一律通过 `computed()` 计算，禁止直接修改 props。
@@ -11,11 +18,23 @@
     - `registry/`：`PlatformModule` 接口定义与模块集中注册中心（自动汇总路由与导航树）。
     - `api/httpClient.ts` & `platformApi.ts`：统一 HTTP 请求封装（支持 `registerHeaderProvider` 注入鉴权/项目上下文头）与平台接口。
     - `realtime/useEventStream.ts`：通用 SSE 实时流 Composable（供任务日志/实时进度复用）。
-    - `state/platformStore.ts`：平台全局轻量状态（健康状态、已加载模块信息、侧边栏折叠状态）。
-  - `src/shared/`：跨模块复用资产（`charts/EChartCanvas.vue`、`ui/DeltaPill.vue`、`ui/SloBadge.vue`、`ui/MultiSelectMenu.vue`、`types/platform.ts`、`utils/format.ts`）。
+    - `state/platformStore.ts`：平台全局轻量状态（健康状态、已加载模块信息、侧边栏折叠状态、浅/深色主题状态）。
+    - `theme/naiveTheme.ts`：Naive UI 浅色（`Swiss Precision`）与暗色（`Precision Telemetry`）`GlobalThemeOverrides` 主题配置。
+  - `src/shared/`：跨模块复用资产（`charts/EChartCanvas.vue`、`ui/DeltaPill.vue`、`ui/SloBadge.vue`、`ui/MultiSelectMenu.vue`、`ui/GrafanaTimeRangePicker.vue`、`types/platform.ts`、`utils/format.ts`、`utils/timeRange.ts`）。
   - `src/modules/`：垂直业务模块，新增模块须提供 `module.ts` 并注册到 `src/core/registry/index.ts`（详见 `docs/extending.md`）：
     - `modules/platform/`：平台工作台（`/platform`）。
-    - `modules/analytics/`：现有性能看板完整模块（`/`、`/runs/:runId`、`/baselines`、`/compare`），内部按 `api/`、`types/`、`utils/`、`components/`、`features/{runs,baselines,compare,explorer}/` 组织。
+    - `modules/analytics/`：现有性能看板完整模块（`/`、`/runs/:runId`、`/runs/:runId/benchmarks/:benchmarkId`、`/baselines`、`/compare`），内部按 `api/`、`types/`、`utils/`、`components/`、`features/{runs,baselines,compare,explorer}/` 组织。
   - `src/router/index.ts`：自动从 `core/registry` 收集路由，不再手写硬编码业务页面。
 - 表格与指标数字统一使用 `font-mono-num`（`font-mono tabular-nums`）保持等宽对齐。
+- 视觉与主题规范（对齐 `design-taste-frontend` 开发者工具准则）：
+  - 默认浅色（`Swiss Precision`），支持右上角一键切换暗色（`Precision Telemetry`），主题状态持久化在 `localStorage`（`perf-platform-theme`）并通过 `html[data-theme="light|dark"]` 驱动全部 CSS 变量与 `EChartCanvas.vue` 图表配色。
+  - 严格使用语义变量（如 `bg-[var(--bg-surface)]`、`border-[var(--border-hairline)]`），禁止硬编码 `bg-white` 或紫色（violet/lavender）；采用 `sharp` 圆角（`--r-sm: 4px` / `--r-md: 6px` / `--r-lg: 8px`），卡片最多两层嵌套。
+  - `EChartCanvas.vue` 使用按需引入的 `echarts/core`，并向外暴露 `pointClick` 事件供图表点击穿透下钻。
+- `analytics` 模块约定：
+  - 页面组织：
+    - `features/runs/RunsListView.vue`（`/`）：单表分页浏览 `perf_runs`（7 核心列）、Grafana 风格时间选择器、跨页勾选对比与基线标注。
+    - `features/runs/RunDetailView.vue`（`/runs/:runId`）：精简顶栏（`VerdictBanner.vue`，版本悬浮一键复制 5 项产品构建 JSON）+ 4 个核心 Tab（`概览` `RunOverviewTable.vue`、`全量明细` `RecordsTable.vue`、`矩阵与多算法`、`扩展曲线与拐点`），点击任意工况点跳转独立并发档位详情页。
+    - `features/runs/BenchmarkDetailView.vue`（`/runs/:runId/benchmarks/:benchmarkId`）：可分享独立详情页，支持 `?tab=overview|timeline|traces&node=...&trace=...` URL 双向同步、同场景并发快切（`C=100|200|400|600`）与 `router_config` 算法去重展示。
+  - 按需冷热加载：列表/矩阵/对比数据默认不含 `time_buckets`、`by_node` 与全量单请求，仅在独立并发档位详情页（`BenchmarkDetailView.vue` + `BenchmarkInspectorPane.vue`）及跨轮抽屉（`RecordDetailDrawer.vue`）按需调用 `/api/v1/benchmarks/detail` 与 `/api/v1/benchmarks/traces`（内置递增请求序号防异步竞态；界面统一称「单请求轨迹」，不暴露底层存储格式术语）。
+  - 双层网关 16 时间戳全景可视化：ACG 16 个微秒级 Unix 时间戳统一在 `utils/acgLifecycle.ts` 内用 `BigInt` 计算差值（附带完整 16 节点元信息 `ACG_NODE_META` 与公式关联节点），由纯响应式 SVG 组件 `components/AcgLifecycleVisualizer.vue` 渲染「U 型往返架构图（自动区分外/内层整包缓冲 vs 流式透传）+ 5 泳道微秒时间轴 + 公式卡片点击联动高亮 + 16 点对照表」，全部配色由主题 CSS 变量驱动（零外链、零紫色）。
 - 完成前端改动前，运行 `pnpm typecheck` 和 `pnpm build` 校验。

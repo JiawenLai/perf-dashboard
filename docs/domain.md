@@ -1,44 +1,58 @@
 # 业务概念与计算口径
 
-本文档记录项目中的核心业务规则，对应代码实现位于 `backend/app/modules/analytics/service.py`、`backend/app/modules/analytics/router.py`、`backend/app/core/metrics.py` 和 `frontend/src/modules/analytics/utils/scenario.ts`。
+本文档记录项目中的核心业务规则，对应代码实现位于 `backend/app/modules/analytics/service.py`、`backend/app/modules/analytics/router.py`、`backend/app/modules/analytics/trace_loader.py`、`backend/app/core/metrics.py`、`frontend/src/modules/analytics/utils/scenario.ts` 和 `frontend/src/modules/analytics/utils/acgLifecycle.ts`。
 
 ## 核心概念
 
-- **压测轮次（Run / `run_id`）**：一次完整的压测任务集合，内部可能包含多条曲线、多个场景和多个并发点。若文档的 `run_id` 缺失或为 `null`，系统会回退使用 `execution_id` 作为轮次键。
-- **性能曲线（Series / `series_key`）**：按 `{execution_id}::{testcaseID}` 分组，内部点按 `concurrency` 升序排列。
-- **部署拓扑（Topology）**：
-  - `node_count == 1` → `single`（前端展示为 `单机`）
-  - `node_count > 1` → `cluster({node_count}N)`（前端展示为 `{N}节点集群`）
-  - 若同一轮次下包含多种 `node_count`，前端展示为 `混合拓扑`；后端在做基线替换判定时，仅当该轮次**所有**记录均满足 `node_count == 1` 才视为单机，否则按集群处理。
-- **场景分类（Scenario，见 `frontend/src/modules/analytics/utils/scenario.ts`）**：
+- **压测轮次（Run / `run_id`，存储于 `perf_runs`）**：一次完整的压测任务集合，记录产品构建信息 `build_info`（`product` / `version` / `build_time` / `git_branch` / `git_commit_id`）、部署形态 `deploy_mode`、轮次基线标记 `is_baseline`、测试模式 `test_mode`、软硬件环境 `env` 以及轮次级 SLO 策略 `slo`。
+- **压测工况点（Benchmark / `benchmark_id`，存储于 `perf_benchmarks`）**：同一轮次下某一组 `(routing, workload.input_tokens, workload.output_tokens, workload.concurrency)` 的聚合结果，唯一键为 `(run_id, testcase_id, workload.concurrency)`。
+- **性能曲线（Series / `series_key`）**：按 `{run_id}::{testcase_id}` 分组，内部工况点按 `workload.concurrency` 升序排列。
+- **部署形态（`deploy_mode`）**：产品仅区分两种形态，不再拆分为冗余的 `product_type / topology / node_count` 字段：
+  - `single` → 单机（逻辑节点数 `1`，前端展示为 `单机`）
+  - `cluster` → 3 节点集群（逻辑节点数 `3`，前端展示为 `3节点集群`）
+- **路由与场景分类（`routing`，见 `frontend/src/modules/analytics/utils/scenario.ts`）**：
   - `direct`（直连 Mock）：`access_path === "direct"` 或 `router_type === "direct"`
-  - `aggregate`（聚合路由）：`router_type === "aggregate"`
-  - `semantic`（语义路由）：`router_type === "semantic"`
+  - `aggregate`（聚合路由）：`router_type === "aggregate"`，可细分 `algorithm`（如 `round_robin`、`least_conn`）
+  - `semantic`（语义路由）：`router_type === "semantic"`，可细分 `algorithm`（如 `embedding_cosine` 等）
   - `other`（其他类型）：不满足上述条件的记录
+- **输入输出规格（`token_ratio` / `workload.label`）**：格式如 `1K:1K`、`70K:1K`、`300K:1K`；前后端统一按数值大小排序（`1K < 70K < 300K`，避免按字符串字典序把 `300K` 排在 `70K` 前面）。
 
-## SLO 达标判定规则
+## SLO 达标判定与最大合规并发
 
-单条记录判定（`normalize_record`）：
-1. `slo_ttft_passed`：`P90_TTFT <= slo.p90_ttft_ms`（仅当两个值均非空时评估）。
-2. `slo_success_passed`：`success_rate >= slo.success_rate_min`（仅当两个值均非空时评估）。
-3. `slo_passed`：
-   - 所有已评估的检查项全部通过 → `True`
-   - 任意已评估的检查项不通过 → `False`
-   - 缺失 `slo` 配置或两项均无法评估 → `None`（界面展示为 `N/A`）
+SLO 策略跟随 `perf_runs.slo` 配置，支持按输入规格覆写（`by_input[token_ratio]` 优先，未命中则回退到 `default`）：
 
-汇总指标计算（`RecordsSummary`）：
-- `slo_pass_rate = slo_pass_count / len(已评估记录)`（`slo_passed is None` 的记录不计入分母）。
+1. 单工况点判定（`normalize_record`）：
+   - **ACG 网关总消耗 P90（`p90_acg_overhead_ms`）**：由 `acg_lifecycle_us` 实时聚合计算 `(req_to_mock.p90 + resp_to_perf.p90) / 1000`（单位 ms）；直连 Mock 时为 `None`。
+   - `slo_acg_passed`：`p90_acg_overhead_ms <= slo.p90_acg_overhead_ms`（仅当经过 ACG 且两个值均非空时评估；直连 Mock 不评估此项）。
+   - `slo_success_passed`：`counts.success_rate >= slo.success_rate_min`（仅当两个值均非空时评估；同时保留 `counts.total / succeeded / failed / cancelled` 便于溯源）。
+   - `slo_passed`：所有已评估检查项均通过 → `True`；任一不通过 → `False`；无可用检查项 → `None`（界面展示为 `N/A`）。
+2. 汇总与动态容量计算：
+   - `slo_pass_rate = slo_pass_count / len(已评估记录)`（`slo_passed is None` 不计入分母）。
+   - `perf_runs` 不落库冗余的 `capacity_summary[]` / `totals`，由后端实时按 `(routing, token_ratio)` 聚合计算最大 SLO 合规并发（`max_compliant_concurrency`）及各轮次汇总统计。
+
+## ACG 网关生命周期与单请求全量轨迹
+
+1. **聚合级网关耗时（`perf_benchmarks.acg_lifecycle_us`，单位微秒 µs）**：
+   - 直连 Mock 时为 `null`。
+   - 经 ACG 网关时，聚合两段核心耗时（每段含 `mean / p50 / p90 / p99`）：
+     - `req_to_mock`：`I1 - O0`（请求进入外侧网关到发出给上游 Mock）
+     - `resp_to_perf`：`O3 - I2`（上游 Mock 返回响应到外侧网关写完给压测机）
+2. **全量单请求 16 时间戳持久化与按需加载**：
+   - 全量请求明细持久化在 `perf-platform` 服务端 `TRACE_STORAGE_DIR/<run_id>/<benchmark_id>.parquet`（Zstd 压缩 Parquet，同时兼容 `.jsonl.gz`），MongoDB 仅保存 `trace_file` 元信息（`path / format / total_count / size_bytes`）。
+   - 前端打开详情抽屉并切到单请求 Tab 时，通过 `GET /api/v1/benchmarks/traces` 由后端 DuckDB 实时过滤/排序/分页读取，前端 `acgLifecycle.ts` 使用 `BigInt` 还原 16 个微秒级时间戳（`O0..O3 / OBF..OLL / I0..I3 / IBF..ILL`）并绘制单请求瀑布图。
 
 ## 基线标注与互斥规则
 
-实现位于 `PATCH /api/v1/runs/{run_id}/baseline`：
-1. **版本号校验**：将轮次标记为 `baseline = true` 时，该轮次必须包含至少一个非空 `version` 字段，否则返回 `HTTP 422`。有效版本号取 `sorted(versions)[-1]`。
-2. **更新范围**：批量更新该轮次下全部匹配文档的 `baseline` 字段（匹配 `run_id == {run_id}`，或 `run_id` 为空/缺失且 `execution_id == {run_id}`）。
-3. **同版本同拓扑互斥（`replace_existing`，默认 `true`）**：当设置 `baseline = true` 时，自动清除**其他轮次**中具有相同 `version` 且相同拓扑（同为 `node_count == 1`，或同为 `node_count > 1`）的 `baseline` 标记（置为 `false`）。取消基线（`baseline = false`）时不影响其他轮次。
+实现位于 `PATCH /api/v1/runs/{run_id}/baseline`（系统内唯一允许修改既有数据的写操作）：
+
+1. **版本号校验**：将轮次标记为 `baseline = true` 时，该轮次 `build_info.version` 必须非空，否则返回 `HTTP 422`。
+2. **原子更新范围**：仅更新 `perf_runs` 中该轮次文档的 `is_baseline` 布尔字段（不再批量改写明细表，也不额外存储 `baseline_marked_at`）。
+3. **同版本同部署形态互斥（`replace_existing`，默认 `true`）**：设置 `is_baseline = true` 时，自动清除**其他轮次**中相同 `build_info.version` 且相同 `deploy_mode`（同为 `single` 或同为 `cluster`）的 `is_baseline` 标记（置为 `false`）；取消基线（`false`）不影响其他轮次。
 
 ## 基线对比与 Verdict 判定规则
 
 实现位于 `compare_series`（`backend/app/modules/analytics/service.py`，指标优劣方向由 `backend/app/core/metrics.py` 中的 `MetricProfile` 声明）：
+
 - **并发对齐**：将 1 组基准曲线与 1~3 组目标曲线按 `concurrency` 精确对齐。
   - `all_concurrencies`：基准组与所有目标组并发点的并集。
   - `shared_concurrencies`：基准组与至少一个目标组共同拥有的并发点。
@@ -59,8 +73,8 @@
 ## 自动对比预设与网关开销计算
 
 - **自动预设（`build_compare_presets`）**：
-  1. **版本迭代对比**：以基线曲线为基准，匹配相同 `testcase_id` 与 `node_count` 的最多 3 条非基线曲线。
-  2. **网关开销评估**：以 `direct` 直连曲线为基准，匹配相同 `version`、`node_count`、`token_ratio` 的最多 2 条 `gateway` 曲线。
+  1. **版本迭代对比**：以基线曲线为基准，匹配相同 `testcase_id` 与 `deploy_mode` 的最多 3 条非基线曲线。
+  2. **网关开销评估**：以 `direct` 直连曲线为基准，匹配相同 `version`、`deploy_mode`、`token_ratio` 的最多 2 条 `gateway` 曲线。
   3. **跨基线对比**：当存在 `>= 2` 条基线曲线时，以第 1 条基线对比其余最多 3 条基线。
 - **网关开销（`computeGatewayOverheads`，位于 `frontend/src/modules/analytics/utils/scenario.ts`）**：
-  - 将 `aggregate` / `semantic` 记录与相同 `(node_count, token_ratio, concurrency)` 下的 `direct` 记录配对，计算平均 TTFT 额外耗时（ms 与 %）以及吞吐变化百分比。
+  - 将 `aggregate` / `semantic`（按路由类型+算法细分）记录与相同 `(deploy_mode, token_ratio, concurrency)` 下的 `direct` 记录配对，计算 P90/平均 TTFT 额外耗时（ms 与 %）以及吞吐变化百分比。
