@@ -7,6 +7,7 @@ import duckdb
 from app.modules.analytics.schemas import DataScope
 from app.modules.analytics.service import (
     build_compare_presets,
+    build_overview,
     build_records_response,
     build_run_summaries,
     build_series_list,
@@ -456,3 +457,42 @@ def test_build_run_summaries_single_table_preserves_order_and_duration() -> None
     assert res.page_size == 10
     assert res.total_pages == 3
     assert res.baseline_versions == ["3.1.0_P"]
+
+
+def test_overview_aggregates_selected_window_and_preserves_recent_runs() -> None:
+    meta = {"stats": {}, "baseline_versions": [], "available_test_modes": []}
+    empty = build_overview(meta, {}, [], [], [])
+    assert empty.requests == empty.traces == empty.benchmarks == 0
+    assert empty.recent == empty.trend == []
+    assert empty.performance.success_rate is None
+
+    run = _sample_run()
+    run["started_at"] = datetime(2026, 12, 11, 10, 30, tzinfo=UTC)
+    outside = _sample_run(run_id="outside")
+    first = _sample_bm(
+        run_id=run["run_id"], testcase_id="a", concurrency=100, p90_ttft=1000, throughput=5120,
+    )
+    second = _sample_bm(
+        run_id=run["run_id"], testcase_id="b", concurrency=200, p90_ttft=2000, throughput=10240,
+        total=100, failed=50, access_path="direct",
+    )
+    other = _sample_bm(
+        run_id=outside["run_id"], testcase_id="a", concurrency=100, p90_ttft=5000, throughput=30000,
+    )
+    overview = build_overview(
+        meta, {"benchmarks": 3}, [outside, run], [run], [first, second, other],
+    )
+    perf = overview.performance
+    assert overview.benchmarks == 3
+    assert perf.benchmarks == 2
+    assert overview.recent[0].benchmarks == 1
+    assert (perf.slo_passed, perf.slo_failed) == (1, 1)
+    assert perf.success_rate == 250 / 300
+    assert perf.mean_ttft_ms == 900
+    assert perf.mean_gateway_ms == 225
+    assert perf.mean_rps == 7.5
+    assert overview.peak is not None
+    assert overview.peak.benchmark_id == second["benchmark_id"]
+    assert overview.peak.rps == 10
+    assert overview.trend[0].started_at == run["started_at"].replace(minute=0)
+    assert overview.trend[0].slo_rate == 0.5

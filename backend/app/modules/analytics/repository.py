@@ -166,8 +166,7 @@ class PerfRepository:
                 "test_mode": 1,
             },
         )
-        docs = await cursor.to_list(length=10000)
-        total_runs = len(docs)
+        total_runs = 0
         baseline_count = 0
         single_count = 0
         cluster_count = 0
@@ -175,7 +174,8 @@ class PerfRepository:
         available_versions: set[str] = set()
         available_test_modes: set[str] = set()
 
-        for doc in docs:
+        async for doc in cursor:
+            total_runs += 1
             mode = str(doc.get("deploy_mode") or "single")
             if mode == "cluster":
                 cluster_count += 1
@@ -214,6 +214,51 @@ class PerfRepository:
             "available_versions": sorted(available_versions, reverse=True),
             "available_test_modes": ordered_modes,
         }
+
+    async def get_benchmark_totals(self) -> dict[str, int]:
+        group = {
+            "_id": None,
+            "benchmarks": {"$sum": 1},
+            "requests": {"$sum": "$counts.total"},
+            "traces": {"$sum": "$trace_file.total_count"},
+        }
+        cursor = await self._db[BENCHMARKS_COLLECTION].aggregate([{"$group": group}])
+        rows = await cursor.to_list(length=1)
+        return rows[0] if rows else {}
+
+    async def find_overview_runs(
+        self,
+        *,
+        started_from: datetime | None = None,
+        started_to: datetime | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        window: dict[str, Any] = {}
+        if started_from is not None:
+            window["$gte"] = started_from
+        if started_to is not None:
+            window["$lte"] = started_to
+        cursor = self._db[RUNS_COLLECTION].find(
+            {"started_at": window} if window else {},
+            {
+                "run_id": 1, "started_at": 1, "build_info": 1,
+                "deploy_mode": 1, "test_mode": 1, "slo": 1,
+            },
+        ).sort([("started_at", DESCENDING), ("run_id", ASCENDING)])
+        if limit is not None:
+            cursor = cursor.limit(limit)
+        return await cursor.to_list()
+
+    async def find_overview_points(self, run_ids: list[str]) -> list[dict[str, Any]]:
+        if not run_ids:
+            return []
+        projection = {
+            "benchmark_id": 1, "run_id": 1, "testcase_id": 1,
+            "routing": 1, "workload": 1, "counts": 1, "acg_lifecycle_us": 1,
+            "metrics.ttft_ms.mean": 1, "metrics.e2el_ms.mean": 1, "metrics.throughput.rps": 1,
+        }
+        cursor = self._db[BENCHMARKS_COLLECTION].find({"run_id": {"$in": run_ids}}, projection)
+        return await cursor.to_list()
 
     async def find_run_by_id(self, run_id: str) -> dict[str, Any] | None:
         return await self._db[RUNS_COLLECTION].find_one({"run_id": run_id})

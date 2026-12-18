@@ -22,6 +22,24 @@ async def test_live_api_endpoints() -> None:
         info_data = info.json()
         assert any(m["id"] == "analytics" for m in info_data["modules"])
 
+        overview = await client.get("/api/v1/analytics/overview")
+        assert overview.status_code == 200
+        summary = overview.json()
+        assert summary["stats"]["total_runs"] == health_data["counts"]["perf_runs"]
+        assert summary["benchmarks"] == health_data["counts"]["perf_benchmarks"]
+        assert summary["requests"] > 0
+        assert len(summary["recent"]) == 5
+        assert summary["recent"][0]["benchmarks"] > 0
+        assert summary["performance"]["benchmarks"] == summary["benchmarks"]
+        assert summary["trend"]
+
+        outside_range = await client.get(
+            "/api/v1/analytics/overview", params={"started_to": "2000-01-01T00:00:00Z"}
+        )
+        assert outside_range.status_code == 200
+        assert outside_range.json()["performance"]["benchmarks"] == 0
+        assert outside_range.json()["recent"] == summary["recent"]
+
         facets = await client.get("/api/v1/filters?scope=all")
         assert facets.status_code == 200
         facets_data = facets.json()

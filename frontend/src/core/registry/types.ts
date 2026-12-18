@@ -25,6 +25,7 @@ export interface PlatformModule {
   description: string
   order: number
   status: 'active' | 'beta' | 'planned'
+  overview?: Component
   navGroup: ModuleNavGroup
   routes: RouteRecordRaw[]
 }

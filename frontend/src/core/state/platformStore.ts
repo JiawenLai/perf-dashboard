@@ -43,14 +43,25 @@ const sidebarCollapsed = shallowRef<boolean>(readInitialSidebar())
 
 applyThemeToDom(theme.value)
 
+let pendingHealth: Promise<void> | null = null
+
+function refreshHealth(): Promise<void> {
+  if (!pendingHealth) {
+    pendingHealth = fetchHealth()
+      .then(result => { health.value = result })
+      .catch(() => { health.value = null })
+      .finally(() => { pendingHealth = null })
+  }
+  return pendingHealth
+}
+
 async function refreshPlatformState(): Promise<void> {
   loading.value = true
   try {
-    const [healthResult, infoResult] = await Promise.allSettled([
-      fetchHealth(),
+    const [, infoResult] = await Promise.allSettled([
+      refreshHealth(),
       fetchPlatformInfo(),
     ])
-    health.value = healthResult.status === 'fulfilled' ? healthResult.value : null
     platformInfo.value = infoResult.status === 'fulfilled' ? infoResult.value : null
   } finally {
     loading.value = false
@@ -87,6 +98,7 @@ export function usePlatformStore() {
     loading: readonly(loading),
     theme: readonly(theme),
     sidebarCollapsed: readonly(sidebarCollapsed),
+    refreshHealth,
     refreshPlatformState,
     toggleSidebar,
     setTheme,
