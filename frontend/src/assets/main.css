@@ -146,7 +146,8 @@ html[data-theme="dark"] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
+  /* Only explicitly opted-in SVG content may animate under reduced motion. */
+  *:not(svg[data-motion-opt-in] *),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
