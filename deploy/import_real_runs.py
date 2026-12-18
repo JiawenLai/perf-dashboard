@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""将真实 ACG 压测结果（5 份数据集）转换为 perf-platform 数据包并导入 MongoDB。
+"""将真实 ACG 压测结果转换为 perf-platform 数据包并增量导入 MongoDB。
 
 构建数据包（需要 duckdb，在压测机 240 的 fast-run 环境中运行）::
 
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import re
@@ -28,19 +29,14 @@ import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from tempfile import NamedTemporaryFile
+from typing import Any, NamedTuple
 
+# The standalone builder also runs on Python 3.10 fast-run hosts.
+UTC = timezone.utc  # noqa: UP017
 RAMP_UP_S = 20.0
 HOLD_S = 60.0
 BUCKET_S = 10.0
-
-BUILD_INFO = {
-    "product": "ACG",
-    "version": "3.2.0_P",
-    "build_time": "20261210235839560",
-    "git_branch": "release-acg-3.2.0-p",
-    "git_commit_id": "fbb7519a-c7edd7ce",
-}
 
 SLO_POLICY = {
     "tier": "L1",
@@ -78,57 +74,32 @@ ROUTE_META: dict[str, dict[str, Any]] = {
     },
 }
 
-DATASETS: list[dict[str, Any]] = [
-    {
-        "dataset_id": "direct",
-        "run_id": "run-20261213-direct",
-        "short": "direct",
-        "deploy_mode": "single",
-        "rel_dir": "acg-baseline-20261213",
-        "kind": "baseline",
-        "routes": ["direct"],
-    },
-    {
-        "dataset_id": "cluster_r1",
-        "run_id": "run-20261214-cluster-r1",
-        "short": "c3r1",
-        "deploy_mode": "cluster",
-        "rel_dir": "acg-3node-aggregate-semantic-20261214",
-        "kind": "gateway",
-        "repeat": 1,
-        "routes": ["agg", "semantic"],
-    },
-    {
-        "dataset_id": "cluster_r2",
-        "run_id": "run-20261214-cluster-r2",
-        "short": "c3r2",
-        "deploy_mode": "cluster",
-        "rel_dir": "acg-3node-aggregate-semantic-20261214",
-        "kind": "gateway",
-        "repeat": 2,
-        "routes": ["agg", "semantic"],
-    },
-    {
-        "dataset_id": "single137_r1",
-        "run_id": "run-20261215-single137-r1",
-        "short": "s137r1",
-        "deploy_mode": "single",
-        "rel_dir": "acg-137-aggregate-semantic-20261215",
-        "kind": "gateway",
-        "repeat": 1,
-        "routes": ["agg", "semantic"],
-    },
-    {
-        "dataset_id": "single137_r2",
-        "run_id": "run-20261215-single137-r2",
-        "short": "s137r2",
-        "deploy_mode": "single",
-        "rel_dir": "acg-137-aggregate-semantic-20261215",
-        "kind": "gateway",
-        "repeat": 2,
-        "routes": ["agg", "semantic"],
-    },
-]
+
+class LegacyRun(NamedTuple):
+    dataset_id: str
+    suffix: str
+    short: str
+    mode: str
+
+
+# 仅用于复用已发布轮次的旧链接，新目录无需在此登记。
+LEGACY_DATASETS = {
+    ("acg-baseline-20261213", None): LegacyRun(
+        "direct", "20261213-direct", "direct", "single",
+    ),
+    ("acg-3node-aggregate-semantic-20261214", 1): LegacyRun(
+        "cluster_r1", "20261214-cluster-r1", "c3r1", "cluster",
+    ),
+    ("acg-3node-aggregate-semantic-20261214", 2): LegacyRun(
+        "cluster_r2", "20261214-cluster-r2", "c3r2", "cluster",
+    ),
+    ("acg-137-aggregate-semantic-20261215", 1): LegacyRun(
+        "single137_r1", "20261215-single137-r1", "s137r1", "single",
+    ),
+    ("acg-137-aggregate-semantic-20261215", 2): LegacyRun(
+        "single137_r2", "20261215-single137-r2", "s137r2", "single",
+    ),
+}
 
 CONC_DIR_RE = re.compile(r"^c(\d+)$")
 
@@ -168,13 +139,13 @@ TIME_EXPR = "COALESCE(started_ns, admitted_ns)"
 def parse_iso_utc(raw: str) -> datetime:
     dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
     return dt
 
 
 def to_iso_utc(dt: datetime) -> str:
     if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
     return dt.isoformat(timespec="milliseconds") + "Z"
 
 
@@ -592,46 +563,174 @@ def _point_dirs(
     return out
 
 
+def discover_datasets(root: Path, only: str) -> list[dict[str, Any]]:
+    """Find direct matrices and repeatN gateway matrices, including legacy names."""
+    wanted = {v.strip() for v in only.split(",") if v.strip()}
+    datasets = []
+    root = root.resolve()
+    matrix = root / "matrix.tsv"
+    matrices = [matrix] if matrix.is_file() else sorted(root.glob("*/matrix.tsv"))
+    for item in matrices:
+        folder = item.parent
+        repeats = sorted(
+            int(path.name[6:]) for path in folder.glob("repeat*")
+            if path.is_dir() and re.fullmatch(r"repeat[1-9]\d*", path.name)
+        )
+        for repeat in repeats or [None]:
+            old = LEGACY_DATASETS.get((folder.name, repeat))
+            name = folder.name if repeat is None else f"{folder.name}_r{repeat}"
+            dataset_id = old.dataset_id if old else name
+            if wanted and dataset_id not in wanted:
+                continue
+            datasets.append({
+                "dataset_id": dataset_id,
+                "rel_dir": str(folder.relative_to(root)),
+                "repeat": repeat,
+                "kind": "gateway" if repeat else "baseline",
+                "routes": list(ROUTE_META) if repeat else ["direct"],
+                "legacy": old,
+            })
+    missing = wanted - {d["dataset_id"] for d in datasets}
+    if missing or not datasets:
+        raise ValueError(f"未找到匹配的 matrix.tsv 数据集: {sorted(missing) or root}")
+    return datasets
+
+
+def _digest(path: Path) -> str:
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def resolve_build(
+    root: Path, dataset: dict[str, Any], points: list, args: argparse.Namespace,
+) -> tuple[dict[str, str], str]:
+    """Only trust product metadata. A generic summary.version can be a schema version."""
+    fields: dict[str, str] = {}
+
+    def merge(values: dict, source: str) -> None:
+        if not isinstance(values, dict):
+            raise ValueError(f"{source}: build_info 必须是对象")
+        keys = ("version", "product", "build_time", "git_branch", "git_commit_id", "deploy_mode")
+        for key in keys:
+            raw = values.get(key)
+            if raw is None or raw == "":
+                continue
+            if not isinstance(raw, str) and not (key == "build_time" and isinstance(raw, int)):
+                raise ValueError(f"{source}: 非法字段 {key}")
+            value = str(raw).strip()
+            if not value:
+                continue
+            if key in fields and fields[key] != value:
+                raise ValueError(f"{source}: {key} 冲突: {fields[key]!r} / {value!r}")
+            fields[key] = value
+
+    merge({"version": args.version, "deploy_mode": args.deploy_mode}, "CLI")
+    folder = root / dataset["rel_dir"]
+    paths = [root, folder]
+    if dataset["repeat"]:
+        paths.append(folder / f"repeat{dataset['repeat']}")
+    for base in dict.fromkeys(paths):
+        for filename in ("build_info.json", "manifest.json", "metadata.json"):
+            path = base / filename
+            if not path.is_file():
+                continue
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            if filename == "build_info.json":
+                merge(metadata.get("build_info", metadata), str(path))
+            elif "build_info" in metadata:
+                merge(metadata["build_info"], str(path))
+            else:
+                continue
+            merge({"deploy_mode": metadata.get("deploy_mode")}, str(path))
+
+    if dataset["repeat"]:
+        matrix = folder / "matrix.tsv"
+        with matrix.open(encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                if row.get("status") != "OK" or int(row["repeat"]) != dataset["repeat"]:
+                    continue
+                for key in ("acg_version", "build_info.version"):
+                    merge({"version": row.get(key)}, str(matrix))
+
+    for _, _, _, directory in points:
+        path = directory / "summary.json"
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        for obj in (summary, *(summary.get("trials") or [])):
+            for info in (obj, obj.get("metadata") or {}):
+                merge(info.get("build_info") or {}, str(path))
+                merge({"version": info.get("acg_version")}, str(path))
+    if not fields.get("version"):
+        raise ValueError(f"{folder}: 缺少产品版本，请提供 build_info.json 或 --version")
+    fields.setdefault("product", "ACG")
+    mode = fields.pop("deploy_mode", None)
+    if not mode:
+        if dataset["legacy"]:
+            mode = dataset["legacy"].mode
+        elif re.search(r"(^|[-_])(cluster|3node)([-_]|$)", folder.name, re.I):
+            mode = "cluster"
+        elif not dataset["repeat"] or re.search(r"(^|[-_])single([-_]|$)", folder.name, re.I):
+            mode = "single"
+    if mode not in ("single", "cluster"):
+        raise ValueError(f"{folder}: 需提供 --deploy-mode single 或 cluster")
+    return fields, mode
+
+
+def run_identity(dataset: dict, info: dict, mode: str, start: datetime) -> tuple[str, str]:
+    old = dataset["legacy"]
+    # Compatibility only. Never infer the version from an old directory name.
+    if old and info["version"] == "3.2.0_P" and mode == old.mode:
+        return f"run-{old.suffix}", old.short
+    identity = [info["product"], info["version"], mode, dataset["dataset_id"], to_iso_utc(start)]
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:20]
+    return f"run-{start:%Y%m%d}-{mode}-{key}", key
+
+
 def cmd_build(args: argparse.Namespace) -> None:
     import duckdb  # 延迟导入：import 阶段不需要 duckdb
 
     results_root = Path(args.results_root)
     out_dir = Path(args.out)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    (out_dir / "traces").mkdir(parents=True, exist_ok=True)
+    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
+        raise ValueError(f"请使用新的或空的输出目录，保留已有文件: {out_dir}")
+    if args.max_points < 0:
+        raise ValueError("--max-points 应为非负数")
+    datasets = discover_datasets(results_root, args.only_dataset)
+    with duckdb.connect(":memory:") as con:
+        _build_package(con, results_root, out_dir, datasets, args)
 
-    con = duckdb.connect(":memory:")
+
+def _build_package(
+    con: Any, results_root: Path, out_dir: Path, datasets: list, args: argparse.Namespace,
+) -> None:
     runs_docs: list[dict[str, Any]] = []
     benchmarks: list[dict[str, Any]] = []
     manifest_datasets: list[dict[str, Any]] = []
     mismatches: list[str] = []
 
-    datasets = DATASETS
-    if args.only_dataset:
-        wanted = {s.strip() for s in args.only_dataset.split(",") if s.strip()}
-        datasets = [d for d in DATASETS if d["dataset_id"] in wanted]
     for dataset in datasets:
         times = load_point_times(results_root, dataset)
         points = _point_dirs(results_root, dataset)
+        if not points or not times:
+            raise ValueError(f"无可用工况或时间记录: {dataset['dataset_id']}")
+        info, mode = resolve_build(results_root, dataset, points, args)
+        start = min(t[0] for t in times.values())
+        run_id, short = run_identity(dataset, info, mode, start)
         if args.max_points:
             points = points[: args.max_points]
-        if not points:
-            raise RuntimeError(f"no points found for dataset {dataset['dataset_id']}")
-        run_id = dataset["run_id"]
         trace_dir = out_dir / "traces" / run_id
-        trace_dir.mkdir(parents=True, exist_ok=True)
-        is_direct = dataset["dataset_id"] == "direct"
+        trace_dir.mkdir(parents=True, exist_ok=False)
+        is_direct = dataset["kind"] == "baseline"
 
-        point_started: list[datetime] = []
         point_finished: list[datetime] = []
         trace_rows_total = 0
         for route, input_key, conc, point_dir in points:
             time_key = (route, input_key, conc)
             if time_key not in times:
-                raise KeyError(f"matrix.tsv missing time for {dataset['run_id']} {time_key}")
+                raise KeyError(f"matrix.tsv missing time for {run_id} {time_key}")
             started_at, finished_at = times[time_key]
-            point_started.append(started_at)
             point_finished.append(finished_at)
 
             summary = json.loads((point_dir / "summary.json").read_text(encoding="utf-8"))
@@ -764,7 +863,7 @@ def cmd_build(args: argparse.Namespace) -> None:
             testcase_id = f"acg_direct_{input_meta['key']}" if route == "direct" else (
                 f"acg_gw_{route_meta['slug']}_{input_meta['key']}"
             )
-            benchmark_id = f"bm-{dataset['short']}-{testcase_id}-c{conc}"
+            benchmark_id = f"bm-{short}-{testcase_id}-c{conc}"
             trace_path = trace_dir / f"{benchmark_id}.parquet"
             _write_trace_parquet(
                 con, parquet_sql, hold_where, hold_start_ns, trace_path
@@ -835,6 +934,7 @@ def cmd_build(args: argparse.Namespace) -> None:
                         "format": "parquet",
                         "total_count": trace_count,
                         "size_bytes": trace_path.stat().st_size,
+                        "sha256": _digest(trace_path),
                     },
                     "extra": {},
                 }
@@ -843,8 +943,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         runs_docs.append(
             {
                 "run_id": run_id,
-                "build_info": dict(BUILD_INFO),
-                "deploy_mode": dataset["deploy_mode"],
+                "build_info": info,
+                "deploy_mode": mode,
                 "is_baseline": False,
                 "test_mode": "step_steady",
                 "mode_config": {
@@ -854,7 +954,7 @@ def cmd_build(args: argparse.Namespace) -> None:
                 },
                 "env": {},
                 "slo": SLO_POLICY,
-                "started_at": to_iso_utc(min(point_started)),
+                "started_at": to_iso_utc(start),
                 "finished_at": to_iso_utc(max(point_finished)),
             }
         )
@@ -862,7 +962,8 @@ def cmd_build(args: argparse.Namespace) -> None:
             {
                 "dataset_id": dataset["dataset_id"],
                 "run_id": run_id,
-                "deploy_mode": dataset["deploy_mode"],
+                "deploy_mode": mode,
+                "build_info": info,
                 "rel_dir": dataset["rel_dir"],
                 "repeat": dataset.get("repeat"),
                 "point_count": len(points),
@@ -870,8 +971,8 @@ def cmd_build(args: argparse.Namespace) -> None:
             }
         )
         print(
-            f"[build] {dataset['dataset_id']}: {len(points)} points, "
-            f"{trace_rows_total} trace rows",
+            f"[build] {dataset['dataset_id']} {info['version']} {mode} {run_id}: "
+            f"{len(points)} points, {trace_rows_total} trace rows",
             flush=True,
         )
 
@@ -888,18 +989,19 @@ def cmd_build(args: argparse.Namespace) -> None:
         for doc in benchmarks:
             fh.write(json.dumps(doc, ensure_ascii=False) + "\n")
     manifest = {
-        "generated_at": to_iso_utc(datetime.now(timezone.utc)),
-        "build_info": BUILD_INFO,
+        "generated_at": to_iso_utc(datetime.now(UTC)),
+        "versions": sorted({r["build_info"]["version"] for r in runs_docs}),
         "slo": SLO_POLICY,
         "datasets": manifest_datasets,
         "run_count": len(runs_docs),
         "benchmark_count": len(benchmarks),
         "trace_rows": sum(d["trace_rows"] for d in manifest_datasets),
     }
+    if all(r["build_info"] == runs_docs[0]["build_info"] for r in runs_docs):
+        manifest["build_info"] = runs_docs[0]["build_info"]
     (out_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    con.close()
     print(
         f"[build] OK: {len(runs_docs)} runs, {len(benchmarks)} benchmarks, "
         f"{manifest['trace_rows']} trace rows -> {out_dir}"
@@ -911,73 +1013,226 @@ def cmd_build(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _parse_dt_field(value: Any) -> Any:
-    if isinstance(value, str):
-        return parse_iso_utc(value)
+def _identifier(value: Any) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,170}", value):
+        raise ValueError(f"非法 ID: {value!r}")
     return value
 
 
-def cmd_import(args: argparse.Namespace) -> None:
-    from pymongo import MongoClient  # 延迟导入：build 阶段不需要 pymongo
+def _slot(point: dict) -> tuple[str, str, int]:
+    conc = point["workload"]["concurrency"]
+    if type(conc) is not int or conc < 1:
+        raise ValueError(f"非法并发值: {conc!r}")
+    return _identifier(point["run_id"]), _identifier(point["testcase_id"]), conc
 
-    data_dir = Path(args.data_dir)
-    runs_docs = json.loads((data_dir / "perf_runs.json").read_text(encoding="utf-8"))
-    benchmarks = [
-        json.loads(line)
-        for line in (data_dir / "perf_benchmarks.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    for run in runs_docs:
-        run["started_at"] = _parse_dt_field(run.get("started_at"))
-        run["finished_at"] = _parse_dt_field(run.get("finished_at"))
-    for bm in benchmarks:
-        window = bm.get("window") or {}
-        if window.get("started_at") is not None:
-            window["started_at"] = _parse_dt_field(window["started_at"])
-        if window.get("finished_at") is not None:
-            window["finished_at"] = _parse_dt_field(window["finished_at"])
+
+def _trace_path(root: Path, relative: str) -> Path:
+    path = root / relative
+    if path.resolve() != path or not path.is_relative_to(root):
+        raise ValueError(f"轨迹路径越界或包含符号链接: {path}")
+    return path
+
+
+def _load_package(folder: Path) -> tuple[dict[str, dict], dict[str, dict]]:
+    runs = {}
+    for run in json.loads((folder / "perf_runs.json").read_text(encoding="utf-8")):
+        rid = _identifier(run["run_id"])
+        version = run["build_info"].get("version")
+        if not isinstance(version, str) or not version.strip() or version.strip() != version:
+            raise ValueError(f"{rid}: 缺少有效 build_info.version")
+        if rid in runs or run["deploy_mode"] not in ("single", "cluster"):
+            raise ValueError(f"{rid}: 重复轮次或非法部署形态")
+        run["started_at"] = parse_iso_utc(run["started_at"])
+        run["finished_at"] = parse_iso_utc(run["finished_at"])
+        if run["finished_at"] < run["started_at"]:
+            raise ValueError(f"{rid}: 轮次结束时间早于开始时间")
+        # Baseline selection belongs to the platform, never to a package.
+        run["is_baseline"] = False
+        runs[rid] = run
+
+    points = {}
+    slots = set()
+    with (folder / "perf_benchmarks.jsonl").open(encoding="utf-8") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            point = json.loads(line)
+            bid = _identifier(point["benchmark_id"])
+            slot = _slot(point)
+            rid = slot[0]
+            if rid not in runs or bid in points or slot in slots:
+                raise ValueError(f"{bid}: 重复 ID、重复工况或缺少轮次 {rid}")
+            slots.add(slot)
+            window = point["window"]
+            for key in ("started_at", "finished_at"):
+                window[key] = parse_iso_utc(window[key])
+            if not (
+                runs[rid]["started_at"] <= window["started_at"]
+                <= window["finished_at"] <= runs[rid]["finished_at"]
+            ):
+                raise ValueError(f"{bid}: 工况时间超出轮次范围")
+            trace = point["trace_file"]
+            if trace["path"] != f"{rid}/{bid}.parquet" or trace["format"] != "parquet":
+                raise ValueError(f"{bid}: 非法轨迹路径或格式")
+            source = _trace_path(folder, "traces/" + trace["path"])
+            if not source.is_file() or not source.stat().st_size:
+                raise ValueError(f"{bid}: 缺失或空轨迹文件")
+            if trace["size_bytes"] != source.stat().st_size:
+                raise ValueError(f"{bid}: 轨迹大小不符")
+            if trace["total_count"] != point["counts"]["total"]:
+                raise ValueError(f"{bid}: 请求数与轨迹数不符")
+            digest = _digest(source)
+            if trace.get("sha256", digest) != digest:
+                raise ValueError(f"{bid}: 轨迹校验失败")
+            trace["sha256"] = digest
+            points[bid] = point
+
+    if not runs or {p["run_id"] for p in points.values()} != runs.keys():
+        raise ValueError("空数据包或存在没有工况的轮次")
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if (manifest["run_count"], manifest["benchmark_count"]) != (len(runs), len(points)):
+        raise ValueError("数据包不完整，轮次或工况数与 manifest 不符")
+    if {entry["run_id"] for entry in manifest["datasets"]} != runs.keys():
+        raise ValueError("数据包轮次与 manifest 不符")
+    for entry in manifest["datasets"]:
+        rid = entry["run_id"]
+        info = entry.get("build_info", manifest.get("build_info"))
+        if info and info["version"] != runs[rid]["build_info"]["version"]:
+            raise ValueError(f"{rid}: manifest 版本冲突")
+    return runs, points
+
+
+def _publish_trace(source: Path, target: Path, digest: str) -> None:
+    """Publish only complete files; never truncate or replace an existing trace."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent) as tmp:
+        with source.open("rb") as src:
+            shutil.copyfileobj(src, tmp)
+        tmp.flush()
+        staged = Path(tmp.name)
+        if _digest(staged) != digest:
+            raise ValueError(f"复制期间轨迹内容发生变化: {source}")
+        staged.chmod(0o644)
+        try:
+            os.link(staged, target)
+        except FileExistsError:
+            if target.is_symlink() or _digest(target) != digest:
+                raise ValueError(f"轨迹文件冲突: {target}") from None
+
+
+def import_incremental(db: Any, folder: Path, storage: Path, *, dry_run: bool) -> None:
+    from pymongo import UpdateOne
+
+    folder, storage = folder.resolve(), storage.resolve()
+    runs, points = _load_package(folder)
+    existing = {
+        r["run_id"]: r for r in db.perf_runs.find({"run_id": {"$in": list(runs)}})
+    }
+    for rid, old in existing.items():
+        new = runs[rid]
+        build_conflict = any(
+            old["build_info"].get(k) and v and old["build_info"][k] != v
+            for k, v in new["build_info"].items()
+        )
+        if (
+            build_conflict
+            or old["build_info"]["version"] != new["build_info"]["version"]
+            or old["started_at"] != new["started_at"]
+            or old["deploy_mode"] != new["deploy_mode"]
+        ):
+            raise ValueError(f"{rid}: 与已有轮次的版本、时间或部署形态冲突")
+
+    # Check both unique indexes before publishing any file or writing a document.
+    known = set()
+    slots = {_slot(p): bid for bid, p in points.items()}
+    query = {"$or": [{"run_id": {"$in": list(runs)}}, {"benchmark_id": {"$in": list(points)}}]}
+    for old in db.perf_benchmarks.find(query, {"time_buckets": 0, "by_node": 0}):
+        bid = old["benchmark_id"]
+        slot = _slot(old)
+        if bid not in points and slot not in slots:
+            continue
+        if slots.get(slot) != bid or bid not in points:
+            raise ValueError(f"{bid}: 已有工况 ID 与轮次、场景、并发组合冲突")
+        point = points[bid]
+        trace = old["trace_file"]
+        if (
+            trace["path"] != point["trace_file"]["path"]
+            or trace.get("sha256", point["trace_file"]["sha256"]) != point["trace_file"]["sha256"]
+            or any(old.get(k) != point.get(k) for k in ("window", "counts", "metrics", "routing"))
+        ):
+            raise ValueError(f"{bid}: 与历史结果冲突，保留原数据，请核对来源")
+        known.add(bid)
+
+    copies = []
+    for point in points.values():
+        trace = point["trace_file"]
+        path = trace["path"]
+        target = _trace_path(storage, path)
+        if target.exists():
+            if not target.is_file() or _digest(target) != trace["sha256"]:
+                raise ValueError(f"历史轨迹冲突: {path}")
+        else:
+            copies.append((folder / "traces" / path, target, trace["sha256"]))
+
+    versions = sorted({r["build_info"]["version"] for r in runs.values()})
+    print(
+        f"[{'dry-run' if dry_run else 'import'}] versions={versions}, "
+        f"new_runs={len(runs) - len(existing)}, existing_runs={len(existing)}, "
+        f"new_points={len(points) - len(known)}, "
+        f"existing_points={len(known)}, copy_traces={len(copies)}"
+    )
+    if dry_run:
+        return
+
+    # Match deploy/mongo-init.js even on a fresh database.
+    db.perf_runs.create_index("run_id", name="uniq_run_id", unique=True)
+    db.perf_benchmarks.create_index("benchmark_id", name="uniq_benchmark_id", unique=True)
+    db.perf_benchmarks.create_index(
+        [("run_id", 1), ("testcase_id", 1), ("workload.concurrency", 1)],
+        name="uniq_run_case_conc", unique=True,
+    )
+    for source, target, digest in copies:
+        _publish_trace(source, target, digest)
+
+    # Replaying after interruption fills gaps. Never reset a manually selected baseline.
+    run_ops = []
+    for rid, run in runs.items():
+        identity = {
+            "run_id": rid,
+            "build_info.version": run["build_info"]["version"],
+            "deploy_mode": run["deploy_mode"],
+            "started_at": run["started_at"],
+        }
+        values = {k: v for k, v in run.items() if k != "finished_at"}
+        run_ops.append(UpdateOne(identity, {
+            "$setOnInsert": values, "$max": {"finished_at": run["finished_at"]},
+        }, upsert=True))
+    db.perf_runs.bulk_write(run_ops)
+    point_ops = []
+    for bid, point in points.items():
+        if bid in known:
+            continue
+        rid, case, conc = _slot(point)
+        identity = {
+            "benchmark_id": bid, "run_id": rid, "testcase_id": case,
+            "workload.concurrency": conc, "trace_file.sha256": point["trace_file"]["sha256"],
+        }
+        point_ops.append(UpdateOne(identity, {"$setOnInsert": point}, upsert=True))
+    if point_ops:
+        db.perf_benchmarks.bulk_write(point_ops)
+    print(f"[import] OK: {len(runs)} runs, {len(points)} benchmarks")
+
+
+def cmd_import(args: argparse.Namespace) -> None:
+    from pymongo import MongoClient
 
     mongo_uri = args.mongo_uri or os.environ.get("MONGO_URI")
     if not mongo_uri:
         raise SystemExit("missing --mongo-uri / MONGO_URI")
     mongo_db = args.mongo_db or os.environ.get("MONGO_DB") or "perf_db"
-    traces_dir = Path(
-        args.traces_dir
-        or os.environ.get("TRACE_STORAGE_DIR")
-        or "/app/data/traces"
-    )
-
-    client = MongoClient(mongo_uri, serverSelectionTimeoutMS=10000)
-    client.admin.command("ping")
-    db = client[mongo_db]
-
-    # 先替换 trace 文件内容（保持挂载目录本身不变，仅清理其内部）
-    src_traces = data_dir / "traces"
-    if not src_traces.is_dir():
-        raise SystemExit(f"traces dir missing in data package: {src_traces}")
-    traces_dir.mkdir(parents=True, exist_ok=True)
-    for item in traces_dir.iterdir():
-        if item.is_dir():
-            shutil.rmtree(item)
-        else:
-            item.unlink()
-    shutil.copytree(src_traces, traces_dir, dirs_exist_ok=True)
-    copied = sum(1 for p in traces_dir.rglob("*.parquet"))
-    print(f"[import] copied {copied} trace parquet files to {traces_dir}")
-
-    # 全量替换两张表
-    db.perf_runs.delete_many({})
-    db.perf_benchmarks.delete_many({})
-    if runs_docs:
-        db.perf_runs.insert_many(runs_docs)
-    if benchmarks:
-        db.perf_benchmarks.insert_many(benchmarks)
-
-    print(
-        f"[import] done: perf_runs={db.perf_runs.count_documents({})}, "
-        f"perf_benchmarks={db.perf_benchmarks.count_documents({})}"
-    )
-    client.close()
+    storage = Path(args.traces_dir or os.environ.get("TRACE_STORAGE_DIR") or "/app/data/traces")
+    with MongoClient(mongo_uri, serverSelectionTimeoutMS=10000) as client:
+        import_incremental(client[mongo_db], Path(args.data_dir), storage, dry_run=args.dry_run)
 
 
 # ---------------------------------------------------------------------------
@@ -990,7 +1245,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     build_parser = sub.add_parser("build", help="构建导入数据包（JSON + trace Parquet）")
-    build_parser.add_argument("--results-root", required=True, help="240 上的 results 根目录")
+    build_parser.add_argument(
+        "--results-root", required=True, help="含 matrix.tsv 的结果目录或其父目录"
+    )
+    build_parser.add_argument("--version", help="缺少产品元数据时指定版本，冲突则拒绝")
+    build_parser.add_argument("--deploy-mode", choices=("single", "cluster"))
     build_parser.add_argument("--out", required=True, help="输出数据包目录")
     build_parser.add_argument(
         "--only-dataset",
@@ -1010,10 +1269,14 @@ def main() -> None:
     import_parser.add_argument("--mongo-uri", default=None)
     import_parser.add_argument("--mongo-db", default=None)
     import_parser.add_argument("--traces-dir", default=None)
+    import_parser.add_argument("--dry-run", action="store_true", help="只校验和预览增量")
     import_parser.set_defaults(func=cmd_import)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except (ValueError, OSError, KeyError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

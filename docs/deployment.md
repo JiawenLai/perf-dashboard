@@ -11,7 +11,7 @@
 | `deploy/frontend.Dockerfile` | 多阶段构建 Vue 3（Naive UI + Tailwind + ECharts 全量本地打包，无外网 CDN 依赖）静态产物并打包进 `nginx:1.27-alpine` |
 | `deploy/nginx.conf` | 托管前端静态文件、反代 `/api/` 到 `backend:8000`、处理 Vue Router History 回退 |
 | `deploy/mongo-init.js` | 幂等初始化脚本：创建 `perf_runs`、`perf_benchmarks` 两张表及 6 个索引 |
-| `deploy/import_real_runs.py` | 真实压测结果导入脚本：`build` 子命令在压测机将 240 fast-run 的 5 份结果目录（hold 窗口指标 + Zstd Parquet 轨迹）转换为数据包；`import` 子命令在后端容器内清空并重建 `perf_runs` / `perf_benchmarks` 与 `TRACE_STORAGE_DIR`（当前线上为 5 轮 / 270 压测点） |
+| `deploy/import_real_runs.py` | 发现压测结果并识别版本。支持多版本打包、导入预检、增量写入与重复运行，保留历史轮次和轨迹。 |
 | `deploy/mongo-seed.js` | 可选演示种子脚本：导入 28 轮 / 523 个压测点（覆盖 6 个版本、5 种测试方式与 L1/L2/L3 过 ACG 消耗 P90 SLO），仅用于演示/联调 |
 | `deploy/generate_demo_traces.py` | 生成与演示数据匹配的 Zstd 压缩 `.parquet` 全量单请求持久化文件（写入 `data/traces/`），仅用于演示/联调 |
 | `.env.example` | 环境变量模板（部署时复制为 `.env` 并修改，切勿提交真实密码到 Git） |
@@ -103,36 +103,68 @@ tar -czf traces_$(date +%Y%m%d).tar.gz -C "${TRACE_STORAGE_DIR:-./data/traces}" 
 
 ### 真实压测结果导入（`deploy/import_real_runs.py`）
 
-`build` 子命令在压测机（如 `200.201.11.240` 的 `perf-benchmark-fast-run` 环境，需 `duckdb`）执行，`import` 子命令在已连接目标 MongoDB 的环境执行（需 `pymongo`，推荐在 `perf-platform` 后端容器内执行）：
+#### 准备结果与版本信息
+
+压测机用 `duckdb` 构建数据包，平台后端用 `pymongo` 增量导入。请在两端使用同一份新版脚本，旧版 `import` 会清空历史数据。
+
+`--results-root` 可以指向含 `matrix.tsv` 的单个结果目录，也可以指向其父目录。脚本自动发现一级子目录。保持现有 fast-run 格式，直连使用 `1k/direct/c10/`，网关使用 `repeat1/agg/1k/c10/`。每个工况需有 `summary.json` 和 `requests.parquet`。每个 repeat 独立生成一轮，沿用爬坡 20 秒、稳态 60 秒的统计口径。
+
+推荐由压测流水线将构建信息写到每份结果目录的 `build_info.json`。例如：
+
+```json
+{
+  "product": "ACG",
+  "version": "3.4.0_DEV",
+  "deploy_mode": "cluster",
+  "git_branch": "develop"
+}
+```
+
+- 也可以将 `build_info.json` 放在同版本的结果根目录或独立的 `repeatN/` 下。支持嵌套的 `build_info` 对象以及 `manifest.json`、`metadata.json` 内的 `build_info`。可选字段包括 `build_time` 和 `git_commit_id`。
+- 脚本还会读取各工况 `summary.json` 顶层、各 trial 及其 `metadata` 内的 `build_info.version` 或 `acg_version`，以及网关 `matrix.tsv` 对应 repeat 成功行的 `acg_version` 或 `build_info.version` 列。忽略普通 `summary.version`，避免误将格式版本当成产品版本。
+- 同一轮多个来源的版本或构建字段冲突时停止。旧结果没有产品版本时，单版本批次可在 `build` 加 `--version 3.2.0_P`。无元数据也无显式参数时停止。多版本批次分别在各结果目录提供元数据。
+- 部署形态可写入 `build_info.json`，或指定 `--deploy-mode single`、`--deploy-mode cluster`。脚本兼容原有 5 轮目录，并能识别目录名中的 `single`、`cluster`、`3node` 标记。直连默认单机，未知网关形态需显式指定。
+- 可用 `--only-dataset` 选择逗号分隔的数据集。新直连数据集使用目录名，网关使用 `目录名_r1`、`目录名_r2` 等。原有 5 轮仍使用 `direct`、`cluster_r1`、`cluster_r2`、`single137_r1`、`single137_r2`。
+
+#### 构建、预检和写入
 
 ```bash
-# 1. 压测机上构建数据包（5 份结果目录；仅保留各压测点 hold 窗口：爬坡 20s 后持续 60s）
+# 1. 压测机上构建，使用独立空目录。构建成功后再打包。
 cd /root/gateway-test/perf-benchmark-fast-run
+package=$(mktemp -d /tmp/perf-real-import.XXXXXXXX)
 .venv/bin/python /tmp/import_real_runs.py build \
   --results-root /root/gateway-test/perf-benchmark-fast-run/results \
-  --out /tmp/perf-real-import
-tar -cf /tmp/perf-real-import.tar -C /tmp perf-real-import
+  --out "$package" &&
+tar -cf "$package.tar" -C "$package" .
 
-# 2. 传输到 perf-platform 服务器并拷入后端容器
-scp /tmp/perf-real-import.tar root@<平台服务器>:/tmp/
+# 2. 将本次生成的数据包传输到平台服务器
+scp "$package.tar" "root@${PLATFORM_HOST:?请设置平台服务器地址}:/tmp/perf-real-import.tar"
+
+# 3. 在平台服务器上使用新的解包目录，避免混入上次数据
 cd /opt/perf-platform
 docker cp /tmp/perf-real-import.tar perf-platform-backend-1:/tmp/
 docker cp deploy/import_real_runs.py perf-platform-backend-1:/tmp/import_real_runs.py
-docker compose exec -T backend sh -c 'cd /tmp && tar -xf perf-real-import.tar'
+target=$(docker compose exec -T backend mktemp -d /tmp/perf-import.XXXXXXXX)
+docker compose exec -T backend tar -xf /tmp/perf-real-import.tar -C "$target"
+docker compose exec -T backend python /tmp/import_real_runs.py import --data-dir "$target" --dry-run
 
-# 3. 导入前备份（务必先执行）
-ts=$(date +%Y%m%d-%H%M%S); mkdir -p /opt/perf-platform/backups/$ts /data/perf-platform/backups/$ts
-docker compose exec -T mongo mongodump --username admin --password <密码> \
+# 4. 核对版本与增量，按环境备份数据库和轨迹。以下示例适用于同机 MongoDB。
+ts=$(date +%Y%m%d-%H%M%S)
+mkdir -p /opt/perf-platform/backups/$ts /data/perf-platform/backups/$ts
+docker compose exec -T mongo mongodump --username admin --password "${MONGO_PASSWORD:?请设置备份密码}" \
   --authenticationDatabase admin --db perf_db --archive --gzip \
   > /opt/perf-platform/backups/$ts/perf_db.archive.gz
 tar -czf /data/perf-platform/backups/$ts/traces.tar.gz -C /data/perf-platform traces
 
-# 4. 清空并重建两张表与 traces 目录，然后重启后端
-docker compose exec -T backend python /tmp/import_real_runs.py import --data-dir /tmp/perf-real-import
-docker compose restart backend
+# 5. 预检通过后增量写入
+docker compose exec -T backend python /tmp/import_real_runs.py import --data-dir "$target"
 ```
 
-导入后 `GET /api/v1/health` 应显示 `counts: { perf_runs: 5, perf_benchmarks: 270 }`，`TRACE_STORAGE_DIR` 下生成 5 个 `run-*` 目录、共 270 个 Zstd Parquet 文件（仅含 hold 窗口请求）。原始结果缺少资源监控、节点名与逐请求 ITL P99，相关字段保持为空。
+预检只读取数据库和文件，输出版本、新增和已有轮次、工况数量以及需复制的轨迹数。正式导入会重新预检，保留历史版本、已有指标及人工标记的基线。相同数据包可重试，也可补充同一轮次的新工况。保持数据集目录名、repeat 和完整矩阵中的首个开始时间稳定，避免生成不同的轮次 ID。旧版脚本生成的完整数据包可直接导入。
+
+出现版本、工况唯一键、已有指标或轨迹内容冲突时，核对来源后再运行。文件与 MongoDB 之间没有跨存储事务。异常中断时可能已写入部分新数据，修复故障后重跑相同包即可补齐。轨迹目录所在文件系统需支持硬链接。请勿使用演示种子脚本追加真实数据。
+
+导入后无需重启后端。刷新页面后在右上角选择新版本，或访问 `GET /api/v1/versions` 和 `GET /api/v1/versions/counts?version=3.4.0_DEV` 核对。带 `version` 的旧链接继续显示指定版本。
 
 ### 基线写接口安全加固（可选）
 `PATCH /api/v1/runs/{run_id}/baseline` 目前无应用层鉴权。若希望限制内网只有管理员可标注基线，可在 `deploy/nginx.conf` 中取消 `auth_basic` 注释并挂载 `.htpasswd` 文件，或在前置内网统一网关（SSO）中拦截该路径。
@@ -169,7 +201,7 @@ Copy-Item .env.example .env
 docker compose --profile local-mongo up -d mongo
 # 可选：导入真实压测数据（5 轮 / 270 点，同时满足 tests/test_api.py 集成测试）
 # 需先在压测机用 deploy/import_real_runs.py build 生成数据包，见「真实压测结果导入」章节
-# 或导入旧版演示数据（28 轮次 / 523 工况点，仅用于演示，不再满足 test_api.py 断言）：
+# 或导入旧版演示数据（28 轮次 / 523 工况点，用于验证多版本隔离）：
 # Linux / macOS:
 docker compose --profile local-mongo exec -T mongo mongosh "mongodb://admin:change_me_123@127.0.0.1:27017/perf_db?authSource=admin" < deploy/mongo-seed.js
 # Windows PowerShell:
@@ -191,6 +223,7 @@ cd backend
 uv run ruff check .
 # 纯离线单测（不依赖 MongoDB）：
 uv run pytest tests/test_perf_service.py tests/test_baseline_marking.py tests/test_platform_framework.py -v
+# 导入测试在本机有 mongod 时启动独立临时实例，也可用 TEST_MONGOD 指定可执行文件
 # 全量测试（tests/test_api.py 会实时查询 .env 指向的 MongoDB perf_db）：
 uv run pytest -v
 
@@ -229,4 +262,4 @@ docker compose --profile local-mongo up -d --build frontend
 - **刷新子路由报 404**（如 `/baselines`、`/runs/<id>`、`/runs/<id>/benchmarks/<bm_id>`）：检查外层反向代理是否保留了 `try_files $uri $uri/ /index.html`。
 - **单请求轨迹提示“持久化追踪文件尚未同步”**：检查宿主机 `TRACE_STORAGE_DIR`（默认 `./data/traces`）是否已正确挂载到容器 `/app/data/traces`，且目录内存在 `perf_benchmarks.trace_file.path` 对应的 `.parquet` / `.jsonl.gz` 文件。
 - **浏览器报 CORS 错误**：若未通过同源 `/api/` 转发，请将前端实际访问的 `http(s)://<host>:<port>` 加入 `.env` 的 `CORS_ORIGINS`。
-- **`tests/test_api.py` 本地运行失败**：该用例直接校验演示数据集（`3.1.0_P`、`3.2.0_P`、`perf_runs == 28`、`perf_benchmarks >= 500` 及 `./data/traces` Parquet 文件）；无测试库时请改跑离线单测。
+- **`tests/test_api.py` 本地运行失败**：该用例直接校验真实导入数据（5 轮 / 270 点）或多版本演示数据（28 轮 / 523 点）及配套的 Parquet 轨迹文件；无测试库时请改跑离线单测。

@@ -57,7 +57,7 @@ perf_runs.run_id（唯一约束：uniq_run_id）
 | `errors` | `object` | `{ dist: Record<string, int>, details: Array<{ code, msg }> }` |
 | `time_buckets[]` | `array` | 10s 粒度爬坡/稳态/收尾时序分桶（列表查询投影排除，点开下钻才加载） |
 | `by_node[]` | `array` | 3 节点集群各节点均衡对比（列表查询投影排除） |
-| `trace_file` | `object \| null` | 全量单请求持久化文件相对路径指针：`{ path, format: "parquet", total_count, size_bytes }` |
+| `trace_file` | `object \| null` | 全量单请求持久化文件相对路径指针：`{ path, format: "parquet", total_count, size_bytes, sha256? }` |
 | `extra` | `object` | 未来扩展压测模式的专属指标保留位 |
 
 ## 索引清单（6 个）
@@ -69,7 +69,9 @@ perf_runs.run_id（唯一约束：uniq_run_id）
 
 - 建表与索引：[`deploy/mongo-init.js`](../deploy/mongo-init.js)
 - **真实压测数据导入（当前数据口径）**：[`deploy/import_real_runs.py`](../deploy/import_real_runs.py)
-  - `build` 子命令在压测机（需要 `duckdb`）将 5 份压测结果目录转换为 `perf_runs.json`、`perf_benchmarks.jsonl` 与 `traces/<run_id>/<benchmark_id>.parquet` 数据包；`import` 子命令（需要 `pymongo`，推荐在后端容器内执行）先备份再清空并重建 `perf_runs`、`perf_benchmarks` 与 `TRACE_STORAGE_DIR`。
-  - 当前线上数据为 5 轮 / 270 个压测点：`run-20261213-direct`（单节点直连 Mock，30 点）、`run-20261214-cluster-r1` / `run-20261214-cluster-r2`（3 节点集群 aggregate+semantic，各 60 点）、`run-20261215-single137-r1` / `run-20261215-single137-r2`（单节点 aggregate+semantic，各 60 点）；路由算法 aggregate=`round_robin`、semantic=`cost_first`、直连无算法。
-  - 口径：指标、计数与单请求轨迹均只保留各压测点的 **hold 窗口**（爬坡 20s 后持续 60s）；`time_buckets` 也只覆盖 hold 窗口且 `phase="steady"`；原始结果缺少运行期资源监控、节点名与逐请求 ITL P99，`resources` / `by_node` / `itl_p99_us` 等对应字段为 `null` 或空数组，不做伪造；5 轮 `is_baseline` 均为 `false`。
-- 演示/联调数据（可选，非当前线上数据）：[`deploy/mongo-seed.js`](../deploy/mongo-seed.js) 导入 28 轮 / 523 个压测点；[`deploy/generate_demo_traces.py`](../deploy/generate_demo_traces.py) 生成匹配的 Zstd Parquet 全量追踪文件。`backend/tests/test_api.py` 的集成测试断言面向真实数据（5 轮 / 270 点），不再是演示数据口径。
+  - `build` 读取产品构建信息，生成 `manifest.json`、`perf_runs.json`、`perf_benchmarks.jsonl` 与 `traces/<run_id>/<benchmark_id>.parquet`。新轮次 ID 由产品、版本、部署形态、数据集名和矩阵开始时间生成。工况 ID 还包含场景和并发数。旧版 5 轮沿用原 ID。
+  - `import --dry-run` 仅预检。正式导入按 `run_id`、`benchmark_id` 与工况组合唯一键检查重复。新轮次的 `is_baseline` 初始化为 `false`，已有轮次保留人工标记和原始信息，补录新工况时仅将结束时间向后延长。已有工况不会被替换。
+  - 新包在 `trace_file.sha256` 中记录文件摘要。旧包没有摘要时导入端现场计算。校验通过后在同目录临时文件上完成复制，使用硬链接发布，保留已有文件。详见[增量导入流程](deployment.md#构建预检和写入)。
+  - 原始导入样本为 5 轮 / 270 个压测点：`run-20261213-direct`（单节点直连 Mock，30 点）、`run-20261214-cluster-r1` / `run-20261214-cluster-r2`（3 节点集群 aggregate+semantic，各 60 点）、`run-20261215-single137-r1` / `run-20261215-single137-r2`（单节点 aggregate+semantic，各 60 点）；路由算法 aggregate=`round_robin`、semantic=`cost_first`、直连无算法。
+  - 口径：指标、计数与单请求轨迹均只保留各压测点的 **hold 窗口**（爬坡 20s 后持续 60s）；`time_buckets` 也只覆盖 hold 窗口且 `phase="steady"`；原始结果缺少运行期资源监控、节点名与逐请求 ITL P99，`resources` / `by_node` / `itl_p99_us` 等对应字段为 `null` 或空数组，不做伪造。
+- 演示/联调数据（可选，非当前线上数据）：[`deploy/mongo-seed.js`](../deploy/mongo-seed.js) 导入 28 轮 / 523 个压测点；[`deploy/generate_demo_traces.py`](../deploy/generate_demo_traces.py) 生成匹配的 Zstd Parquet 全量追踪文件。`backend/tests/test_api.py` 覆盖原始真实样本和多版本演示样本。
