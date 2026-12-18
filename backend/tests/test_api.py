@@ -14,8 +14,8 @@ async def test_live_api_endpoints() -> None:
         assert health.status_code == 200
         health_data = health.json()
         assert health_data["mongodb_connected"] is True
-        assert health_data["counts"]["perf_runs"] == 28
-        assert health_data["counts"]["perf_benchmarks"] >= 500
+        assert health_data["counts"]["perf_runs"] == 5
+        assert health_data["counts"]["perf_benchmarks"] == 270
 
         info = await client.get("/api/v1/platform/info")
         assert info.status_code == 200
@@ -25,34 +25,38 @@ async def test_live_api_endpoints() -> None:
         facets = await client.get("/api/v1/filters?scope=all")
         assert facets.status_code == 200
         facets_data = facets.json()
-        assert "3.1.0_P" in facets_data["versions"]
-        assert "3.2.0_P" in facets_data["versions"]
-        assert "round_robin" in facets_data["router_algorithms"]
-        assert "least_conn" in facets_data["router_algorithms"]
+        assert facets_data["versions"] == ["3.2.0_P"]
+        assert facets_data["router_algorithms"] == ["cost_first", "round_robin"]
+        assert facets_data["router_types"] == ["aggregate", "direct", "semantic"]
+        assert facets_data["access_paths"] == ["direct", "gateway"]
+        assert facets_data["test_modes"] == ["step_steady"]
         assert facets_data["token_ratios"][:3] == ["1K:1K", "70K:1K", "300K:1K"]
-        assert facets_data["scope_counts"]["single"] > 0
-        assert facets_data["scope_counts"]["cluster"] > 0
+        assert facets_data["scope_counts"]["single"] == 150
+        assert facets_data["scope_counts"]["cluster"] == 120
+        assert facets_data["scope_counts"]["single_baseline"] == 0
+        assert facets_data["scope_counts"]["cluster_baseline"] == 0
 
         filtered = await client.get(
             "/api/v1/records",
             params={
                 "scope": "cluster",
-                "run_id": "run-20261216-3.2.0p-cluster",
+                "run_id": "run-20261214-cluster-r1",
                 "version": "3.2.0_P",
                 "router_type": "aggregate",
-                "router_algorithm": "least_conn",
+                "router_algorithm": "round_robin",
             },
         )
         assert filtered.status_code == 200
         filtered_data = filtered.json()
-        assert filtered_data["total"] == 12
+        assert filtered_data["total"] == 30
         first_rec = filtered_data["records"][0]
-        assert first_rec["router_algorithm"] == "least_conn"
+        assert first_rec["router_algorithm"] == "round_robin"
         assert first_rec["counts"]["total"] > 0
         assert first_rec["acg_lifecycle_us"]["req_to_mock"]["p90"] > 0
         assert first_rec["acg_lifecycle_us"]["resp_to_perf"]["p90"] > 0
         assert first_rec["p90_acg_overhead_ms"] > 0
-        assert first_rec["slo"]["p90_acg_overhead_ms"] > 0
+        assert first_rec["slo"]["p90_acg_overhead_ms"] == 1000.0
+        assert first_rec["slo"]["success_rate_min"] == 1.0
 
         # On-demand benchmark detail & Parquet trace query
         bm_id = first_rec["benchmark_id"]
@@ -60,8 +64,8 @@ async def test_live_api_endpoints() -> None:
         assert detail_res.status_code == 200
         detail_data = detail_res.json()
         assert detail_data["has_detail"] is True
-        assert len(detail_data["time_buckets"]) > 0
-        assert len(detail_data["by_node"]) == 3
+        assert len(detail_data["time_buckets"]) == 6
+        assert detail_data["by_node"] == []
 
         traces_res = await client.get(
             "/api/v1/benchmarks/traces",
@@ -70,25 +74,27 @@ async def test_live_api_endpoints() -> None:
         assert traces_res.status_code == 200
         traces_data = traces_res.json()
         assert traces_data["format"] == "parquet"
-        assert traces_data["total"] == 400
+        assert traces_data["total"] == first_rec["counts"]["total"]
         assert len(traces_data["items"]) == 10
+        assert all(item["phase"] == "steady" for item in traces_data["items"])
 
         runs_res = await client.get("/api/v1/runs")
         assert runs_res.status_code == 200
         runs_data = runs_res.json()
-        assert len(runs_data["runs"]) == 28
-        assert runs_data["total"] == 28
-        assert runs_data["stats"]["total_runs"] == 28
-        assert runs_data["stats"]["baseline_count"] == 6
-        assert "3.1.0_P" in runs_data["baseline_versions"]
-        c320 = next(
-            r for r in runs_data["runs"] if r["run_id"] == "run-20261216-3.2.0p-cluster"
+        assert len(runs_data["runs"]) == 5
+        assert runs_data["total"] == 5
+        assert runs_data["stats"]["total_runs"] == 5
+        assert runs_data["stats"]["baseline_count"] == 0
+        assert runs_data["baseline_versions"] == []
+        c3r1 = next(
+            r for r in runs_data["runs"] if r["run_id"] == "run-20261214-cluster-r1"
         )
-        assert c320["deploy_mode"] == "cluster"
-        assert c320["node_count"] == 3
-        assert c320["duration_s"] == 20700.0
-        assert c320["build_info"]["git_branch"] == "release-acg-3.2.0-p"
-        assert len(c320["capacity_summary"]) == 3
+        assert c3r1["deploy_mode"] == "cluster"
+        assert c3r1["node_count"] == 3
+        assert c3r1["duration_s"] > 0
+        assert c3r1["build_info"]["version"] == "3.2.0_P"
+        assert c3r1["build_info"]["git_branch"] == "release-acg-3.2.0-p"
+        assert len(c3r1["capacity_summary"]) == 3
 
         # Single-table paginated runs list (zero join to perf_benchmarks)
         paged_res = await client.get(
@@ -97,11 +103,11 @@ async def test_live_api_endpoints() -> None:
         )
         assert paged_res.status_code == 200
         paged = paged_res.json()
-        assert len(paged["runs"]) == 10
-        assert paged["total"] == 28
+        assert len(paged["runs"]) == 5
+        assert paged["total"] == 5
         assert paged["page"] == 1
         assert paged["page_size"] == 10
-        assert paged["total_pages"] == 3
+        assert paged["total_pages"] == 1
         assert all(r["record_count"] == 0 for r in paged["runs"])
         durations = [r["duration_s"] for r in paged["runs"]]
         assert all(d is not None and d > 0 for d in durations)
@@ -109,13 +115,18 @@ async def test_live_api_endpoints() -> None:
 
         filtered_runs_res = await client.get(
             "/api/v1/runs",
-            params={"page": 1, "page_size": 10, "deploy_mode": "cluster", "test_mode": "soak"},
+            params={
+                "page": 1,
+                "page_size": 10,
+                "deploy_mode": "cluster",
+                "test_mode": "step_steady",
+            },
         )
         assert filtered_runs_res.status_code == 200
         filtered_runs = filtered_runs_res.json()
-        assert filtered_runs["total"] >= 2
+        assert filtered_runs["total"] == 2
         assert all(
-            r["deploy_mode"] == "cluster" and r["test_mode"] == "soak"
+            r["deploy_mode"] == "cluster" and r["test_mode"] == "step_steady"
             for r in filtered_runs["runs"]
         )
 
@@ -125,22 +136,23 @@ async def test_live_api_endpoints() -> None:
             params={
                 "page": 1,
                 "page_size": 20,
-                "started_from": "2026-12-16T00:00:00Z",
-                "started_to": "2026-12-17T23:59:59Z",
+                "started_from": "2026-12-14T00:00:00Z",
+                "started_to": "2026-12-14T23:59:59Z",
             },
         )
         assert time_filtered_res.status_code == 200
         time_filtered = time_filtered_res.json()
-        assert 1 <= time_filtered["total"] < 28
+        assert time_filtered["total"] == 2
         assert all(
-            r["run_started_at"] is not None and r["run_started_at"] >= "2026-12-16T00:00:00"
+            r["run_started_at"] is not None and r["run_started_at"] >= "2026-12-14T00:00:00"
             for r in time_filtered["runs"]
         )
 
         series_res = await client.get("/api/v1/series")
         assert series_res.status_code == 200
         series_data = series_res.json()
-        assert len(series_data["presets"]) >= 3
+        assert len(series_data["series"]) == 27
+        assert len(series_data["presets"]) == 3
 
         preset = series_data["presets"][0]
         cmp_res = await client.post(
@@ -153,4 +165,4 @@ async def test_live_api_endpoints() -> None:
         assert cmp_res.status_code == 200
         cmp_data = cmp_res.json()
         assert cmp_data["baseline"]["series_key"] == preset["baseline_key"]
-        assert len(cmp_data["diff_rows"]) >= 3
+        assert len(cmp_data["diff_rows"]) == 10

@@ -25,14 +25,17 @@ cp .env.example .env
 # 2. 若本地无 MongoDB，可一键拉起容器（自动创建 perf_runs / perf_benchmarks 与 6 个索引）
 docker compose --profile local-mongo up -d mongo
 
-# 3. 导入本地演示数据（28 轮次 / 523 工况点，同时满足 tests/test_api.py 集成测试）
-docker compose --profile local-mongo exec -T mongo mongosh \
-  "mongodb://admin:change_me_123@127.0.0.1:27017/perf_db?authSource=admin" < deploy/mongo-seed.js
+# 3. 导入真实压测数据（5 轮次 / 270 工况点，同时满足 tests/test_api.py 集成测试）
+#    需先在压测机用 deploy/import_real_runs.py build 生成数据包，详细命令见 docs/deployment.md
+#    仅本地演示（28 轮次 / 523 工况点，不满足 test_api.py 断言）可改用：
+# docker compose --profile local-mongo exec -T mongo mongosh \
+#   "mongodb://admin:change_me_123@127.0.0.1:27017/perf_db?authSource=admin" < deploy/mongo-seed.js
 
 # 4. 启动后端（FastAPI，API 文档：http://127.0.0.1:8000/docs）
 cd backend && uv sync && uv run uvicorn app.main:app --reload --port 8000
 
-# 5. 生成服务端演示 Parquet 全量单请求轨迹（写入 ./data/traces）
+# 5. 服务端 Parquet 全量单请求轨迹：真实数据由 import_real_runs.py 一并生成；
+#    仅演示数据（./data/traces）需执行：
 cd backend && uv run python ../deploy/generate_demo_traces.py \
   --mongo-uri "mongodb://admin:change_me_123@127.0.0.1:27017/perf_db?authSource=admin" \
   --out ../data/traces --per-point 400

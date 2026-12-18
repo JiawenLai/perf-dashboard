@@ -65,8 +65,11 @@ perf_runs.run_id（唯一约束：uniq_run_id）
 - `perf_runs`：`uniq_run_id` (`{ run_id: 1 }`)、`idx_run_version_mode_baseline` (`{ "build_info.version": 1, deploy_mode: 1, is_baseline: 1 }`)、`idx_run_started_at` (`{ started_at: -1 }`)
 - `perf_benchmarks`：`uniq_benchmark_id` (`{ benchmark_id: 1 }`)、`uniq_run_case_conc` (`{ run_id: 1, testcase_id: 1, "workload.concurrency": 1 }`)、`idx_run_matrix` (`{ run_id: 1, "routing.router_type": 1, "routing.algorithm": 1, "workload.input_tokens": 1, "workload.concurrency": 1 }`)
 
-## 初始化与演示数据脚本
+## 初始化与数据导入脚本
 
 - 建表与索引：[`deploy/mongo-init.js`](../deploy/mongo-init.js)
-- 4 轮完整演示数据（`3.1.0_P` / `3.2.0_P` 单节点与 3 节点集群、`1K/70K/300K × C=100/200/400/600`）：[`deploy/mongo-seed.js`](../deploy/mongo-seed.js)
-- 生成匹配 Zstd Parquet 全量追踪文件：[`deploy/generate_demo_traces.py`](../deploy/generate_demo_traces.py)
+- **真实压测数据导入（当前数据口径）**：[`deploy/import_real_runs.py`](../deploy/import_real_runs.py)
+  - `build` 子命令在压测机（需要 `duckdb`）将 5 份压测结果目录转换为 `perf_runs.json`、`perf_benchmarks.jsonl` 与 `traces/<run_id>/<benchmark_id>.parquet` 数据包；`import` 子命令（需要 `pymongo`，推荐在后端容器内执行）先备份再清空并重建 `perf_runs`、`perf_benchmarks` 与 `TRACE_STORAGE_DIR`。
+  - 当前线上数据为 5 轮 / 270 个压测点：`run-20261213-direct`（单节点直连 Mock，30 点）、`run-20261214-cluster-r1` / `run-20261214-cluster-r2`（3 节点集群 aggregate+semantic，各 60 点）、`run-20261215-single137-r1` / `run-20261215-single137-r2`（单节点 aggregate+semantic，各 60 点）；路由算法 aggregate=`round_robin`、semantic=`cost_first`、直连无算法。
+  - 口径：指标、计数与单请求轨迹均只保留各压测点的 **hold 窗口**（爬坡 20s 后持续 60s）；`time_buckets` 也只覆盖 hold 窗口且 `phase="steady"`；原始结果缺少运行期资源监控、节点名与逐请求 ITL P99，`resources` / `by_node` / `itl_p99_us` 等对应字段为 `null` 或空数组，不做伪造；5 轮 `is_baseline` 均为 `false`。
+- 演示/联调数据（可选，非当前线上数据）：[`deploy/mongo-seed.js`](../deploy/mongo-seed.js) 导入 28 轮 / 523 个压测点；[`deploy/generate_demo_traces.py`](../deploy/generate_demo_traces.py) 生成匹配的 Zstd Parquet 全量追踪文件。`backend/tests/test_api.py` 的集成测试断言面向真实数据（5 轮 / 270 点），不再是演示数据口径。
