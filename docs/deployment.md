@@ -225,6 +225,7 @@ docker compose --profile local-mongo up -d --build frontend
 - **健康检查接口**：`GET /api/v1/health`
   - 正常：`status: "ok"`、`mongodb_connected: true`，且 `counts` 中列出 `perf_runs` 与 `perf_benchmarks` 的文档数。
   - 异常：`status: "degraded"`、`mongodb_connected: false` → 检查 `MONGO_URI`、容器网络/防火墙、`authSource` 参数；若 MongoDB 在宿主机上运行，确认 `MONGO_URI` 使用 `host.docker.internal` 且宿主机 MongoDB 监听地址允许容器网段访问。
+- **工作台没有流光**。工作台使用本地 SVG 和 CSS 绘制动画。浏览器报告 `prefers-reduced-motion: reduce` 时，链路默认静止，可在「压测链路」标题旁打开「链路动效」。选择按站点保存，不影响其他动画或操作系统设置。
 - **刷新子路由报 404**（如 `/baselines`、`/runs/<id>`、`/runs/<id>/benchmarks/<bm_id>`）：检查外层反向代理是否保留了 `try_files $uri $uri/ /index.html`。
 - **单请求轨迹提示“持久化追踪文件尚未同步”**：检查宿主机 `TRACE_STORAGE_DIR`（默认 `./data/traces`）是否已正确挂载到容器 `/app/data/traces`，且目录内存在 `perf_benchmarks.trace_file.path` 对应的 `.parquet` / `.jsonl.gz` 文件。
 - **浏览器报 CORS 错误**：若未通过同源 `/api/` 转发，请将前端实际访问的 `http(s)://<host>:<port>` 加入 `.env` 的 `CORS_ORIGINS`。

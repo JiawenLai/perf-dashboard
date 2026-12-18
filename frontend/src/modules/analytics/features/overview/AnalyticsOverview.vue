@@ -10,6 +10,7 @@ import { resolvePresetRange } from '@/shared/utils/timeRange'
 import { fetchOverview } from '@/modules/analytics/api/analyticsApi'
 import type { OverviewResponse, OverviewRun } from '@/modules/analytics/types/analytics'
 import { formatDeployModeCn, formatTestModeCn } from '@/modules/analytics/utils/scenario'
+import FlowMotionSwitch from '@/modules/analytics/components/FlowMotionSwitch.vue'
 import GatewayFlow from './GatewayFlow.vue'
 import OverviewMetrics from './OverviewMetrics.vue'
 
@@ -20,10 +21,8 @@ const data = shallowRef<OverviewResponse>()
 const error = shallowRef(false)
 const pending = shallowRef(true)
 const retry = shallowRef(0)
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
-const reducedMotion = shallowRef(reduceMotion.matches)
+const motionOptIn = shallowRef(false)
 const hidden = shallowRef(document.hidden)
-const playing = computed(() => !reducedMotion.value && !hidden.value)
 const summary = computed(() => pending.value || error.value ? undefined : data.value)
 
 const totals = computed(() => {
@@ -72,12 +71,9 @@ watch([platformInfo, range, retry], async (_, __, onCleanup) => {
 }, { immediate: true })
 
 function onVisibility() { hidden.value = document.hidden }
-function onMotionChange() { reducedMotion.value = reduceMotion.matches }
 document.addEventListener('visibilitychange', onVisibility)
-reduceMotion.addEventListener('change', onMotionChange)
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
-  reduceMotion.removeEventListener('change', onMotionChange)
 })
 </script>
 
@@ -105,10 +101,11 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center gap-2.5">
           <h2 id="flow-title" class="text-sm font-semibold">压测链路</h2>
           <span class="text-[11px] text-[var(--ink-secondary)]">架构示意</span>
+          <FlowMotionSwitch v-model="motionOptIn" />
         </div>
         <GrafanaTimeRangePicker v-model="range" />
       </header>
-      <GatewayFlow :performance="summary?.performance" :playing="playing" />
+      <GatewayFlow :performance="summary?.performance" :playing="!hidden" :motion-opt-in="motionOptIn" />
     </section>
 
     <section aria-labelledby="performance-title">

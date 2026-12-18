@@ -4,9 +4,10 @@ import { Activity, Boxes, Layers } from 'lucide-vue-next'
 import { formatMsExact, formatPercent } from '@/shared/utils/format'
 import type { OverviewPerformance } from '@/modules/analytics/types/analytics'
 
-const { performance, playing } = defineProps<{
+const { performance, playing, motionOptIn } = defineProps<{
   performance?: OverviewPerformance
   playing: boolean
+  motionOptIn: boolean
 }>()
 const id = useId()
 const nodes = [
@@ -34,7 +35,7 @@ const timings = computed(() => [
 <template>
   <div class="flow" :class="{ paused: !playing }">
     <div class="scene">
-      <svg viewBox="0 0 1160 242" class="block w-full" aria-hidden="true" fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <svg :data-motion-opt-in="motionOptIn || undefined" viewBox="0 0 1160 242" class="block w-full" aria-hidden="true" fill="none" stroke-linejoin="round" stroke-linecap="round">
         <defs>
           <pattern :id="id + '-mesh'" width="86" height="40" patternUnits="userSpaceOnUse">
             <path d="M0 0 86 40 M0 40 86 0" stroke="var(--accent-teal)" opacity=".1" />
@@ -138,6 +139,10 @@ const timings = computed(() => [
 .dashes { animation: dash 1s linear infinite; }
 .packet { animation: travel 4.4s linear infinite; }
 .paused :is(.machine, .orbit, .dashes, .packet) { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  svg:not([data-motion-opt-in]) :is(.machine, .orbit, .dashes, .packet) { animation: none; }
+  svg:not([data-motion-opt-in]) .packet { display: none; }
+}
 @keyframes float { 0%, 100% { transform: translateY(-3px); } 50% { transform: translateY(3px); } }
 @keyframes orbit { to { stroke-dashoffset: 72; } }
 @keyframes dash { to { stroke-dashoffset: -36; } }
