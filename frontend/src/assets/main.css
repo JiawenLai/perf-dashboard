@@ -103,22 +103,7 @@ html[data-theme="dark"] {
 }
 
 /* Sharp devtool surface panel: 8px radius, 1px hairline, zero blurred static shadow */
-.bench-panel {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--r-lg);
-  box-shadow: inset 0 1px 0 var(--surface-inner-hi);
-}
-
-/* Flat single-level header/KPI banner: replaces gradient card-in-card */
-.verdict-banner {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--r-lg);
-  box-shadow: inset 0 1px 0 var(--surface-inner-hi);
-}
-
-/* Single-level divided KPI strip */
+.bench-panel,
 .kpi-strip {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-hairline);
@@ -213,27 +198,6 @@ html[data-theme="dark"] {
 @keyframes skel-fade {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 0.85; }
-}
-
-/* Drawer / Modal clean transitions */
-.drawer-fade-enter-active,
-.drawer-fade-leave-active {
-  transition: opacity 180ms var(--ease);
-}
-
-.drawer-fade-enter-from,
-.drawer-fade-leave-to {
-  opacity: 0;
-}
-
-.drawer-fade-enter-active .drawer-sheet,
-.drawer-fade-leave-active .drawer-sheet {
-  transition: transform 200ms var(--ease);
-}
-
-.drawer-fade-enter-from .drawer-sheet,
-.drawer-fade-leave-to .drawer-sheet {
-  transform: translateX(24px);
 }
 
 @media (prefers-reduced-motion: reduce) {

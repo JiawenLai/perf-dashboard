@@ -36,7 +36,7 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
   │   ├── api/                   统一 httpClient（支持全局 Header 扩展）与 platformApi
   │   ├── realtime/              通用 SSE 实时流封装（useEventStream）
   │   └── state/                 平台全局轻量响应式状态（platformStore）
-  ├── shared/                跨模块共享层（EChartCanvas、DeltaPill、SloBadge、MultiSelectMenu、GrafanaTimeRangePicker、format、timeRange）
+  ├── shared/                跨模块共享层（EChartCanvas、DeltaPill、SloBadge、GrafanaTimeRangePicker、format、timeRange）
   ├── modules/               垂直业务模块
   │   ├── platform/          平台工作台（/platform）：展示已加载模块、指标体系与扩展插槽
   │   └── analytics/         性能看板模块（runs、baselines、compare、explorer）

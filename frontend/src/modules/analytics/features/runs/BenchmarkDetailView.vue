@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   NAlert,
   NButton,
-  NPopover,
   NRadioButton,
   NRadioGroup,
   NSelect,
@@ -16,12 +15,12 @@ import {
   ArrowLeft,
   ChevronRight,
   Clock,
-  Copy,
   GitCompareArrows,
   Link2,
   ShieldCheck,
 } from 'lucide-vue-next'
 import { fetchRecords, fetchRuns } from '@/modules/analytics/api/analyticsApi'
+import BuildInfoPopover from '@/modules/analytics/components/BuildInfoPopover.vue'
 import BenchmarkInspectorPane, {
   type InspectorTab,
 } from '@/modules/analytics/features/explorer/BenchmarkInspectorPane.vue'
@@ -35,7 +34,6 @@ import {
   getScenarioMeta,
 } from '@/modules/analytics/utils/scenario'
 import {
-  formatBuildTime,
   formatDateTime,
   formatDuration,
   formatMsExact,
@@ -170,21 +168,6 @@ const displayVersion = computed(
     '—',
 )
 
-const displayProduct = computed(
-  () => currentRecord.value?.build_info.product || runInfo.value?.build_info.product || 'ACG',
-)
-
-const productInfoPayload = computed(() => {
-  const b = currentRecord.value?.build_info ?? runInfo.value?.build_info
-  return {
-    product: b?.product ?? 'ACG',
-    version: b?.version ?? currentRecord.value?.version ?? '',
-    buildTime: b?.build_time ?? '',
-    gitBranch: b?.git_branch ?? '',
-    gitCommitID: b?.git_commit_id ?? '',
-  }
-})
-
 function switchToBenchmark(nextBenchmarkId: string) {
   if (!nextBenchmarkId || nextBenchmarkId === routeBenchmarkId.value) return
   const tab = initialTab.value
@@ -224,15 +207,6 @@ async function copyShareLink() {
     message.success('已复制当前并发档位分享链接（含当前视角）', { duration: 2400 })
   } catch {
     message.warning('剪贴板不可用，请直接复制浏览器地址栏链接', { duration: 2400 })
-  }
-}
-
-async function copyAllProductInfo() {
-  try {
-    await navigator.clipboard.writeText(JSON.stringify(productInfoPayload.value, null, 2))
-    message.success('已一键复制全部产品版本信息（JSON）', { duration: 2200 })
-  } catch {
-    message.warning('剪贴板不可用，请手动复制', { duration: 2200 })
   }
 }
 
@@ -347,61 +321,10 @@ function goCompareSeries() {
         <div class="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 px-5 py-3.5">
           <div class="flex flex-wrap items-center gap-2">
             <!-- Version Hover Popover + 1-click Copy -->
-            <NPopover trigger="hover" placement="bottom-start" :show-arrow="false" raw>
-              <template #trigger>
-                <button
-                  type="button"
-                  class="group inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 transition-colors hover:border-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt-soft)]"
-                  @click="copyAllProductInfo"
-                >
-                  <span class="font-mono-num text-sm font-bold text-[var(--ink-primary)] group-hover:text-[var(--accent-cobalt)]">
-                    {{ displayProduct }} {{ displayVersion }}
-                  </span>
-                  <Copy class="h-3.5 w-3.5 text-[var(--ink-muted)] transition-colors group-hover:text-[var(--accent-cobalt)]" />
-                </button>
-              </template>
-
-              <div class="w-[340px] rounded-[var(--r-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-lg">
-                <div class="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
-                  <span class="font-display font-bold text-[var(--ink-primary)]">产品构建信息</span>
-                  <NButton size="tiny" type="primary" @click="copyAllProductInfo">
-                    <template #icon>
-                      <Copy class="h-3 w-3" />
-                    </template>
-                    一键复制全部
-                  </NButton>
-                </div>
-                <dl class="mt-2.5 space-y-1.5 font-mono-num text-[11px]">
-                  <div class="flex justify-between gap-3">
-                    <dt class="shrink-0 text-[var(--ink-muted)]">product</dt>
-                    <dd class="truncate font-semibold text-[var(--ink-primary)]">{{ productInfoPayload.product }}</dd>
-                  </div>
-                  <div class="flex justify-between gap-3">
-                    <dt class="shrink-0 text-[var(--ink-muted)]">version</dt>
-                    <dd class="truncate font-semibold text-[var(--ink-primary)]">{{ productInfoPayload.version || '—' }}</dd>
-                  </div>
-                  <div class="flex justify-between gap-3">
-                    <dt class="shrink-0 text-[var(--ink-muted)]">buildTime</dt>
-                    <dd class="truncate text-[var(--ink-primary)]">
-                      {{ formatBuildTime(productInfoPayload.buildTime) }}
-                      <span v-if="productInfoPayload.buildTime" class="text-[10px] text-[var(--ink-muted)]">
-                        ({{ productInfoPayload.buildTime }})
-                      </span>
-                    </dd>
-                  </div>
-                  <div class="flex justify-between gap-3">
-                    <dt class="shrink-0 text-[var(--ink-muted)]">gitBranch</dt>
-                    <dd class="truncate text-[var(--ink-primary)]">{{ productInfoPayload.gitBranch || '—' }}</dd>
-                  </div>
-                  <div class="flex justify-between gap-3">
-                    <dt class="shrink-0 text-[var(--ink-muted)]">gitCommitID</dt>
-                    <dd class="break-all text-right text-[10.5px] text-[var(--ink-secondary)]">
-                      {{ productInfoPayload.gitCommitID || '—' }}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            </NPopover>
+            <BuildInfoPopover
+              :build-info="currentRecord.build_info ?? runInfo?.build_info"
+              :fallback-version="currentRecord.version"
+            />
 
             <!-- Route Mode Badge -->
             <span

@@ -20,7 +20,7 @@
     - `realtime/useEventStream.ts`：通用 SSE 实时流 Composable（供任务日志/实时进度复用）。
     - `state/platformStore.ts`：平台全局轻量状态（健康状态、已加载模块信息、侧边栏折叠状态、浅/深色主题状态）。
     - `theme/naiveTheme.ts`：Naive UI 浅色（`Swiss Precision`）与暗色（`Precision Telemetry`）`GlobalThemeOverrides` 主题配置。
-  - `src/shared/`：跨模块复用资产（`charts/EChartCanvas.vue`、`ui/DeltaPill.vue`、`ui/SloBadge.vue`、`ui/MultiSelectMenu.vue`、`ui/GrafanaTimeRangePicker.vue`、`types/platform.ts`、`utils/format.ts`、`utils/timeRange.ts`）。
+  - `src/shared/`：跨模块复用资产（`charts/EChartCanvas.vue`、`ui/DeltaPill.vue`、`ui/SloBadge.vue`、`ui/GrafanaTimeRangePicker.vue`、`types/platform.ts`、`utils/format.ts`、`utils/timeRange.ts`）。
   - `src/modules/`：垂直业务模块，新增模块须提供 `module.ts` 并注册到 `src/core/registry/index.ts`（详见 `docs/extending.md`）：
     - `modules/platform/`：平台工作台（`/platform`）。
     - `modules/analytics/`：现有性能看板完整模块（`/`、`/runs/:runId`、`/runs/:runId/benchmarks/:benchmarkId`、`/baselines`、`/compare`），内部按 `api/`、`types/`、`utils/`、`components/`、`features/{runs,baselines,compare,explorer}/` 组织。

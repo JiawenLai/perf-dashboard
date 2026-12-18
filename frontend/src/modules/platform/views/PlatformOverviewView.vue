@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import { useRouter } from 'vue-router'
+import { NButton } from 'naive-ui'
 import {
   ArrowRight,
   Blocks,
@@ -14,6 +15,7 @@ import {
 import { registeredModules } from '@/core/registry'
 import { usePlatformStore } from '@/core/state/platformStore'
 
+const router = useRouter()
 const { health, platformInfo, loading, refreshPlatformState } = usePlatformStore()
 
 const activeFrontendModules = computed(() =>
@@ -43,15 +45,17 @@ const backendModules = computed(() => platformInfo.value?.modules ?? [])
           </p>
         </div>
 
-        <button
-          type="button"
-          class="btn-secondary px-3 py-1.5 text-xs"
-          :disabled="loading"
+        <NButton
+          size="small"
+          secondary
+          :loading="loading"
           @click="refreshPlatformState"
         >
-          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
+          <template #icon>
+            <RefreshCw class="h-3.5 w-3.5" />
+          </template>
           刷新状态
-        </button>
+        </NButton>
       </div>
 
       <div class="grid grid-cols-2 divide-y divide-[var(--border-hairline)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
@@ -153,16 +157,22 @@ const backendModules = computed(() => platformInfo.value?.modules ?? [])
             {{ mod.description }}
           </p>
           <div class="mt-3 flex flex-wrap gap-2">
-            <RouterLink
+            <NButton
               v-for="item in mod.navGroup.items"
               :key="item.id"
-              :to="item.to"
-              class="btn-secondary px-2.5 py-1 text-xs"
+              size="small"
+              secondary
+              icon-placement="right"
+              @click="router.push(item.to)"
             >
-              <component :is="item.icon" class="h-3.5 w-3.5" />
-              {{ item.label }}
-              <ArrowRight class="h-3 w-3 opacity-60" />
-            </RouterLink>
+              <template #icon>
+                <ArrowRight class="h-3 w-3 opacity-60" />
+              </template>
+              <span class="inline-flex items-center gap-1.5">
+                <component :is="item.icon" class="h-3.5 w-3.5" />
+                {{ item.label }}
+              </span>
+            </NButton>
           </div>
         </div>
       </div>

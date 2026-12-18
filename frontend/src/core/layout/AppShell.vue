@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
+import { NButton } from 'naive-ui'
 import {
   Activity,
   Blocks,
@@ -228,17 +229,19 @@ onMounted(() => {
             </div>
 
             <!-- Light / Dark Theme Switch -->
-            <button
-              type="button"
-              class="btn-secondary h-7 px-2.5 text-[11px]"
+            <NButton
+              size="tiny"
+              secondary
               :title="theme === 'light' ? '切换至暗色排障主题' : '切换至浅色精密主题'"
               :aria-label="theme === 'light' ? '切换至暗色排障主题' : '切换至浅色精密主题'"
               @click="toggleTheme"
             >
-              <Moon v-if="theme === 'light'" class="h-3.5 w-3.5" />
-              <Sun v-else class="h-3.5 w-3.5" />
+              <template #icon>
+                <Moon v-if="theme === 'light'" class="h-3.5 w-3.5" />
+                <Sun v-else class="h-3.5 w-3.5" />
+              </template>
               <span class="hidden sm:inline">{{ theme === 'light' ? '暗色' : '浅色' }}</span>
-            </button>
+            </NButton>
           </div>
         </div>
       </header>
