@@ -81,6 +81,7 @@ export interface MetricSummaryStat {
 }
 
 export interface RunCompareInitOptions {
+  baseVersion?: string
   initialRunA?: string
   initialRunB?: string
   initialRuns?: string[]
@@ -233,6 +234,17 @@ export function useRunCompare(options: RunCompareInitOptions = {}) {
         sortBy: 'started_at',
         sortOrder: 'desc',
       })
+      if (options.baseVersion) {
+        const bases = await fetchRuns({ version: options.baseVersion, includeStats: false })
+        runs.value = [...bases.runs, ...res.runs]
+        const target = res.runs.find(r => r.run_id === options.initialRunB) ?? res.runs[0]
+        const matching = bases.runs.filter(r => r.deploy_mode === target?.deploy_mode)
+        const base = bases.runs.find(r => r.run_id === options.initialRunA)
+          ?? matching.find(r => r.baseline) ?? matching[0] ?? bases.runs[0]
+        runAId.value = base?.run_id ?? ''
+        runBId.value = target?.run_id ?? ''
+        return
+      }
       runs.value = res.runs
       const byId = new Map(res.runs.map((r) => [r.run_id, r]))
 
@@ -321,22 +333,22 @@ export function useRunCompare(options: RunCompareInitOptions = {}) {
       loadingRecords.value = true
       error.value = null
       try {
-        const res = await fetchRecords(
-          {
-            ...createDefaultFilters(),
-            runIds: [aId, bId],
-            sortBy: 'concurrency',
-            sortOrder: 'asc',
-          },
+        const load = (runIds: string[], version?: string) => fetchRecords(
+          { ...createDefaultFilters(), runIds },
           controller.signal,
+          version,
         )
+        const batches = options.baseVersion
+          ? await Promise.all([load([aId], options.baseVersion), load([bId])])
+          : [await load([aId, bId])]
+        const records = batches.flatMap(batch => batch.records)
         if (!active) return
-        recordsA.value = res.records.filter((r) => r.run_id === aId)
-        recordsB.value = res.records.filter((r) => r.run_id === bId)
+        recordsA.value = records.filter((r) => r.run_id === aId)
+        recordsB.value = records.filter((r) => r.run_id === bId)
 
         // If entered from ?baseline=run::tc, locate matching scenario key once
         if (options.initialBaselineSeriesKey && !resolvedScenarioFromSeries.value) {
-          const matched = res.records.find(
+          const matched = records.find(
             (r) => r.series_key === options.initialBaselineSeriesKey,
           )
           if (matched) {

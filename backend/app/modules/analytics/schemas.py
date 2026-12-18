@@ -7,6 +7,16 @@ from pydantic import BaseModel, Field
 from app.core.platform_schemas import HealthResponse
 
 
+class VersionCatalog(BaseModel):
+    versions: list[str]
+    run_version: str | None = None
+
+
+class VersionCounts(BaseModel):
+    runs: int
+    benchmarks: int
+
+
 class DataScope(StrEnum):
     ALL = "all"
     SINGLE = "single"

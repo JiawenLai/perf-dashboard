@@ -54,9 +54,20 @@ class PerfRepository:
             BENCHMARKS_COLLECTION: await self._db[BENCHMARKS_COLLECTION].count_documents({}),
         }
 
-    async def find_all_runs(self) -> list[dict[str, Any]]:
-        cursor = self._db[RUNS_COLLECTION].find({}).sort("started_at", DESCENDING)
-        return await cursor.to_list(length=1000)
+    async def list_versions(self) -> list[str]:
+        pipeline = [
+            {"$match": {"build_info.version": {"$type": "string", "$regex": r"\S"}}},
+            {"$group": {"_id": "$build_info.version", "last_run": {"$max": "$started_at"}}},
+            {"$sort": {"last_run": DESCENDING, "_id": ASCENDING}},
+        ]
+        cursor = await self._db[RUNS_COLLECTION].aggregate(pipeline)
+        return [row["_id"] async for row in cursor]
+
+    async def version_run_ids(self, version: str) -> list[str]:
+        return await self._db[RUNS_COLLECTION].distinct("run_id", {"build_info.version": version})
+
+    async def count_points(self, run_ids: list[str]) -> int:
+        return await self._db[BENCHMARKS_COLLECTION].count_documents({"run_id": {"$in": run_ids}})
 
     async def query_runs_paginated(
         self,
@@ -154,10 +165,10 @@ class PerfRepository:
             return await cursor.to_list(length=page_size), total
         return await cursor.to_list(length=1000), total
 
-    async def get_runs_metadata(self) -> dict[str, Any]:
+    async def get_runs_metadata(self, version: str) -> dict[str, Any]:
         """Single-table metadata scan on perf_runs for KPI counts and filter dropdowns."""
         cursor = self._db[RUNS_COLLECTION].find(
-            {},
+            {"build_info.version": version},
             {
                 "_id": 0,
                 "deploy_mode": 1,
@@ -215,19 +226,23 @@ class PerfRepository:
             "available_test_modes": ordered_modes,
         }
 
-    async def get_benchmark_totals(self) -> dict[str, int]:
+    async def get_benchmark_totals(self, version: str) -> dict[str, int]:
         group = {
             "_id": None,
             "benchmarks": {"$sum": 1},
             "requests": {"$sum": "$counts.total"},
             "traces": {"$sum": "$trace_file.total_count"},
         }
-        cursor = await self._db[BENCHMARKS_COLLECTION].aggregate([{"$group": group}])
+        run_ids = await self.version_run_ids(version)
+        cursor = await self._db[BENCHMARKS_COLLECTION].aggregate(
+            [{"$match": {"run_id": {"$in": run_ids}}}, {"$group": group}]
+        )
         rows = await cursor.to_list(length=1)
         return rows[0] if rows else {}
 
     async def find_overview_runs(
         self,
+        version: str,
         *,
         started_from: datetime | None = None,
         started_to: datetime | None = None,
@@ -239,7 +254,7 @@ class PerfRepository:
         if started_to is not None:
             window["$lte"] = started_to
         cursor = self._db[RUNS_COLLECTION].find(
-            {"started_at": window} if window else {},
+            {"build_info.version": version, **({"started_at": window} if window else {})},
             {
                 "run_id": 1, "started_at": 1, "build_info": 1,
                 "deploy_mode": 1, "test_mode": 1, "slo": 1,
@@ -263,7 +278,9 @@ class PerfRepository:
     async def find_run_by_id(self, run_id: str) -> dict[str, Any] | None:
         return await self._db[RUNS_COLLECTION].find_one({"run_id": run_id})
 
-    async def find_runs_for_scope(self, scope: DataScope) -> list[dict[str, Any]]:
+    async def find_runs_for_scope(
+        self, scope: DataScope, version: str, *, evolution: bool = False,
+    ) -> list[dict[str, Any]]:
         flt: dict[str, Any] = {}
         if scope == DataScope.SINGLE:
             flt = {"deploy_mode": "single"}
@@ -273,18 +290,26 @@ class PerfRepository:
             flt = {"deploy_mode": "single", "is_baseline": True}
         elif scope == DataScope.CLUSTER_BASELINE:
             flt = {"deploy_mode": "cluster", "is_baseline": True}
+        if evolution:
+            flt["is_baseline"] = True
+            flt["build_info.version"] = {"$type": "string", "$regex": r"\S"}
+        else:
+            flt["build_info.version"] = version
         cursor = self._db[RUNS_COLLECTION].find(flt).sort("started_at", DESCENDING)
-        return await cursor.to_list(length=1000)
+        return await cursor.to_list()
 
-    async def get_scope_counts(self) -> dict[str, int]:
-        runs = await self.find_all_runs()
+    async def get_scope_counts(self, version: str) -> dict[str, int]:
+        runs = await self.find_runs_for_scope(DataScope.ALL, version)
         run_meta = {
             r["run_id"]: (str(r.get("deploy_mode") or "single"), bool(r.get("is_baseline", False)))
             for r in runs
         }
-        pipeline = [{"$group": {"_id": "$run_id", "cnt": {"$sum": 1}}}]
+        pipeline = [
+            {"$match": {"run_id": {"$in": list(run_meta)}}},
+            {"$group": {"_id": "$run_id", "cnt": {"$sum": 1}}},
+        ]
         cursor = await self._db[BENCHMARKS_COLLECTION].aggregate(pipeline)
-        per_run = {row["_id"]: int(row["cnt"]) for row in await cursor.to_list(length=2000)}
+        per_run = {row["_id"]: int(row["cnt"]) for row in await cursor.to_list()}
 
         counts = {s.value: 0 for s in DataScope}
         for rid, cnt in per_run.items():
@@ -319,7 +344,7 @@ class PerfRepository:
             .find(mongo_filter or {}, SUMMARY_PROJECTION)
             .sort(sort_spec)
         )
-        return await cursor.to_list(length=5000)
+        return await cursor.to_list()
 
     async def find_benchmarks_by_series_pairs(
         self, pairs: list[tuple[str, str]]

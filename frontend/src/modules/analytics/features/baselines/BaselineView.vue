@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   NAlert,
   NButton,
-  NInput,
   NTab,
   NTabs,
   NTag,
@@ -19,7 +18,6 @@ import {
   ExternalLink,
   GitCompareArrows,
   Layers,
-  Search,
   Server,
   ShieldCheck,
   TrendingUp,
@@ -38,8 +36,9 @@ import {
   formatTestModeCn,
   getScenarioMetaByType,
 } from '@/modules/analytics/utils/scenario'
+import { fetchBaselineEvolution } from '@/modules/analytics/api/analyticsApi'
 import BaselineEvolutionPanel from './BaselineEvolutionPanel.vue'
-import { useBaselineArchive, type VersionBaselineSlot } from './useBaselineArchive'
+import { useBaselineArchive } from './useBaselineArchive'
 
 type BaselineTab = 'archive' | 'evolution'
 
@@ -49,43 +48,41 @@ const message = useMessage()
 
 const {
   baselineRuns,
-  baselineRecords,
-  versionArchives,
-  stats,
+  archive,
   loading,
   error,
   refresh,
 } = useBaselineArchive()
 
-function parseInitialTab(): BaselineTab {
-  return route.query.tab === 'evolution' ? 'evolution' : 'archive'
-}
-
-const activeTab = shallowRef<BaselineTab>(parseInitialTab())
-const versionQuery = shallowRef('')
+const activeTab = computed<BaselineTab>(() => route.query.tab === 'evolution' ? 'evolution' : 'archive')
 const editingBaselineRun = shallowRef<RunSummary | null>(null)
+const evolutionRecords = shallowRef<PerfRecord[]>([])
+const evolutionError = shallowRef('')
+const evolutionLoading = shallowRef(false)
 
-watch(
-  () => route.query.tab,
-  (val) => {
-    const next: BaselineTab = val === 'evolution' ? 'evolution' : 'archive'
-    if (next !== activeTab.value) activeTab.value = next
-  },
-)
+watch(activeTab, async (tab, _, onCleanup) => {
+  evolutionRecords.value = []
+  evolutionError.value = ''
+  if (tab !== 'evolution') return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  evolutionLoading.value = true
+  try {
+    const result = await fetchBaselineEvolution(controller.signal)
+    if (!controller.signal.aborted) evolutionRecords.value = result.records
+  } catch (err) {
+    if (!controller.signal.aborted) evolutionError.value = String(err)
+  } finally {
+    if (!controller.signal.aborted) evolutionLoading.value = false
+  }
+}, { immediate: true })
 
 function switchTab(tab: BaselineTab) {
-  activeTab.value = tab
   const nextQuery = { ...route.query }
   if (tab === 'archive') delete nextQuery.tab
   else nextQuery.tab = tab
   router.replace({ query: nextQuery })
 }
-
-const filteredArchives = computed(() => {
-  const kw = versionQuery.value.trim().toLowerCase()
-  if (!kw) return versionArchives.value
-  return versionArchives.value.filter((item) => item.version.toLowerCase().includes(kw))
-})
 
 function formatSloBrief(slo: RunSloPolicy | null | undefined): string {
   if (!slo) return '未配置 SLO'
@@ -121,22 +118,14 @@ function openBenchmarkDetail(rec: PerfRecord) {
   router.push({
     name: 'benchmark-detail',
     params: { runId: rec.run_id, benchmarkId: rec.benchmark_id },
+    query: { version: rec.version },
   })
 }
 
-function goRunsList(version?: string, deployMode?: 'single' | 'cluster') {
+function goRunsList(deployMode?: 'single' | 'cluster') {
   const query: Record<string, string> = {}
-  if (version) query.version = version
   if (deployMode) query.deploy_mode = deployMode
   router.push({ name: 'runs', query })
-}
-
-function compareWithPrev(slot: VersionBaselineSlot) {
-  if (!slot.official || !slot.prevOfficial) return
-  router.push({
-    name: 'compare',
-    query: { runs: `${slot.prevOfficial.run_id},${slot.official.run_id}` },
-  })
 }
 
 async function onBaselineUpdated(res: SetRunBaselineResponse) {
@@ -171,17 +160,17 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
             版本基线
           </h1>
           <NTag size="small" :bordered="false" class="font-mono-num">
-            {{ stats.archivedVersions }} 个版本
+            {{ route.query.version }}
           </NTag>
           <NTag size="small" :bordered="false" type="default" class="font-mono-num">
-            单节点 {{ stats.singleCount }}
+            单节点 {{ archive?.single ? 1 : 0 }}
           </NTag>
           <NTag size="small" :bordered="false" type="info" class="font-mono-num">
-            3节点集群 {{ stats.clusterCount }}
+            3节点集群 {{ archive?.cluster ? 1 : 0 }}
           </NTag>
         </div>
         <p class="mt-0.5 text-xs text-[var(--ink-muted)]">
-          仅展示已标注为官方基线的版本档案与跨版本性能演进；新增或更换基线请在测试轮次页操作
+          档案展示当前版本的官方基线，可在测试轮次页新增或更换基线。
         </p>
       </div>
 
@@ -207,7 +196,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
       <NTab name="archive">
         <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
           <Layers class="h-3.5 w-3.5" />
-          版本档案 ({{ stats.archivedVersions }})
+          当前版本档案
         </span>
       </NTab>
       <NTab name="evolution">
@@ -221,32 +210,20 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
     <!-- TAB 1: Compact Official Baseline Matrix -->
     <section v-if="activeTab === 'archive'" class="bench-panel overflow-hidden">
       <div
-        v-if="versionArchives.length > 0"
+        v-if="archive"
         class="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] px-5 py-3"
       >
         <div class="text-xs text-[var(--ink-muted)]">
-          按版本号降序展示官方单节点 (1N) 与 3节点集群 (3N) 基线，悬浮构建时间可一键复制完整版本信息
+          当前版本的单节点与 3 节点集群基线，悬浮构建时间可一键复制完整版本信息
         </div>
-        <NInput
-          v-if="versionArchives.length > 1"
-          v-model:value="versionQuery"
-          size="small"
-          clearable
-          placeholder="搜索版本号…"
-          style="width: 200px"
-        >
-          <template #prefix>
-            <Search class="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-          </template>
-        </NInput>
       </div>
 
       <!-- Empty State: No Official Baselines Yet -->
       <div
-        v-if="!loading && versionArchives.length === 0"
+        v-if="!loading && !archive && !error"
         class="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center"
       >
-        <div class="text-sm font-semibold text-[var(--ink-primary)]">暂无已标注的基线版本</div>
+        <div class="text-sm font-semibold text-[var(--ink-primary)]">当前版本尚未标注基线</div>
         <p class="max-w-md text-xs text-[var(--ink-muted)]">
           在测试轮次列表中将任意合格轮次标记为「版本基线」后，该版本将自动沉淀至此处并生成跨版本性能演进趋势。
         </p>
@@ -256,14 +233,6 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
             <ArrowRight class="h-3.5 w-3.5" />
           </template>
         </NButton>
-      </div>
-
-      <!-- Search Empty -->
-      <div
-        v-else-if="!loading && filteredArchives.length === 0"
-        class="px-5 py-12 text-center text-xs text-[var(--ink-muted)]"
-      >
-        未找到匹配「{{ versionQuery }}」的基线版本
       </div>
 
       <!-- Compact 3-Column Version Matrix -->
@@ -289,18 +258,17 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
 
           <tbody class="divide-y divide-[var(--border-hairline)]">
             <tr
-              v-for="verItem in filteredArchives"
-              :key="verItem.version"
+              v-if="archive"
               class="align-top transition-colors hover:bg-[var(--bg-subtle)]/40"
             >
               <!-- Version Column -->
               <td class="whitespace-nowrap px-5 py-4">
                 <div class="font-mono-num text-sm font-bold text-[var(--ink-primary)]">
-                  {{ verItem.version }}
+                  {{ archive.version }}
                 </div>
                 <div class="mt-1.5">
                   <NTag
-                    v-if="verItem.completeness === 'complete'"
+                    v-if="archive.single && archive.cluster"
                     size="tiny"
                     type="success"
                     :bordered="false"
@@ -308,7 +276,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                     1N + 3N 齐备
                   </NTag>
                   <NTag v-else size="tiny" type="warning" :bordered="false">
-                    {{ verItem.single.official ? '仅单节点' : '仅3节点集群' }}
+                    {{ archive.single ? '仅单节点' : '仅3节点集群' }}
                   </NTag>
                 </div>
               </td>
@@ -316,29 +284,29 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
               <!-- Single & Cluster Slots -->
               <td
                 v-for="slotDef in [
-                  { key: 'single' as const, slot: verItem.single },
-                  { key: 'cluster' as const, slot: verItem.cluster },
+                  { key: 'single' as const, slot: archive.single },
+                  { key: 'cluster' as const, slot: archive.cluster },
                 ]"
                 :key="slotDef.key"
                 class="border-l border-[var(--border-hairline)] px-4 py-3.5"
               >
-                <template v-if="slotDef.slot.official">
+                <template v-if="slotDef.slot">
                   <div class="flex h-full flex-col justify-between gap-2.5">
                     <div class="space-y-2">
                       <!-- Row 1: Build Info Popover + Run Time -->
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <BuildInfoPopover
-                          :build-info="slotDef.slot.official.build_info"
-                          :fallback-version="verItem.version"
-                          :trigger-label="formatBuildTriggerLabel(slotDef.slot.official)"
+                          :build-info="slotDef.slot.build_info"
+                          :fallback-version="archive.version"
+                          :trigger-label="formatBuildTriggerLabel(slotDef.slot)"
                           compact
                         />
 
                         <span class="inline-flex items-center gap-1 font-mono-num text-[11px] text-[var(--ink-muted)]">
                           <Clock class="h-3 w-3 shrink-0" />
-                          {{ formatDateTime(slotDef.slot.official.run_started_at) }}
-                          <span v-if="slotDef.slot.official.duration_s">
-                            ({{ formatDuration(slotDef.slot.official.duration_s) }})
+                          {{ formatDateTime(slotDef.slot.run_started_at) }}
+                          <span v-if="slotDef.slot.duration_s">
+                            ({{ formatDuration(slotDef.slot.duration_s) }})
                           </span>
                         </span>
                       </div>
@@ -347,17 +315,17 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                       <div class="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
                         <span class="inline-flex items-center gap-1 font-mono-num">
                           <ShieldCheck class="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-                          {{ formatSloBrief(slotDef.slot.official.slo) }}
+                          {{ formatSloBrief(slotDef.slot.slo) }}
                         </span>
                         <NTag size="tiny" :bordered="true">
-                          {{ formatTestModeCn(slotDef.slot.official.test_mode) }}
+                          {{ formatTestModeCn(slotDef.slot.test_mode) }}
                         </NTag>
                       </div>
 
                       <!-- Row 3: Covered Routes + Token Ratios -->
                       <div class="flex flex-wrap items-center gap-1.5">
                         <span
-                          v-for="st in detectRunScenarioTypes(slotDef.slot.official)"
+                          v-for="st in detectRunScenarioTypes(slotDef.slot)"
                           :key="st"
                           class="rounded-[var(--r-sm)] px-1.5 py-0.5 text-[10.5px] font-semibold"
                           :style="{
@@ -368,10 +336,10 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                           {{ getScenarioMetaByType(st).shortLabel }}
                         </span>
                         <span
-                          v-if="slotDef.slot.official.token_ratios.length > 0"
+                          v-if="slotDef.slot.token_ratios.length > 0"
                           class="font-mono-num text-[11px] text-[var(--ink-muted)]"
                         >
-                          · {{ slotDef.slot.official.token_ratios.join(' / ') }}
+                          · {{ slotDef.slot.token_ratios.join(' / ') }}
                         </span>
                       </div>
                     </div>
@@ -379,27 +347,24 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                     <!-- Row 4: Action Strip -->
                     <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
                       <span class="font-mono-num text-[11px] text-[var(--ink-muted)]">
-                        {{ slotDef.slot.official.record_count }} 个工况点
+                        {{ slotDef.slot.record_count }} 个工况点
                       </span>
 
                       <div class="flex flex-wrap items-center gap-1.5">
                         <NButton
-                          v-if="slotDef.slot.prevOfficial"
                           size="tiny"
                           secondary
-                          @click="compareWithPrev(slotDef.slot)"
+                          @click="router.push({ name: 'compare', query: { b: slotDef.slot.run_id } })"
                         >
-                          <template #icon>
-                            <GitCompareArrows class="h-3 w-3 text-[var(--accent-cobalt)]" />
-                          </template>
-                          对比 {{ slotDef.slot.prevOfficial.build_info.version || slotDef.slot.prevOfficial.primary_version }}
+                          <template #icon><GitCompareArrows class="h-3 w-3" /></template>
+                          对比轮次
                         </NButton>
 
                         <NButton
                           size="tiny"
                           quaternary
                           type="error"
-                          @click="editingBaselineRun = slotDef.slot.official"
+                          @click="editingBaselineRun = slotDef.slot"
                         >
                           <template #icon>
                             <BookmarkX class="h-3 w-3" />
@@ -411,7 +376,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                           size="tiny"
                           type="primary"
                           secondary
-                          @click="openRunDetail(slotDef.slot.official!.run_id)"
+                          @click="openRunDetail(slotDef.slot!.run_id)"
                         >
                           <span class="inline-flex items-center gap-1">
                             查看报告
@@ -435,7 +400,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                     size="tiny"
                     quaternary
                     type="primary"
-                    @click="goRunsList(verItem.version, slotDef.key)"
+                    @click="goRunsList(slotDef.key)"
                   >
                     去测试轮次筛选
                     <template #icon>
@@ -451,9 +416,11 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
     </section>
 
     <!-- TAB 2: Cross-Version Baseline Evolution -->
+    <NAlert v-else-if="evolutionError" type="error">{{ evolutionError }}</NAlert>
+    <p v-else-if="evolutionLoading" class="py-12 text-center">正在加载跨版本基线…</p>
     <BaselineEvolutionPanel
       v-else
-      :records="baselineRecords"
+      :records="evolutionRecords"
       @select-record="openBenchmarkDetail"
     />
 

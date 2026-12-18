@@ -142,7 +142,7 @@ async def test_baseline_update_publishes_domain_event() -> None:
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             res = await client.patch(
-                "/api/v1/runs/run-event-test/baseline",
+                "/api/v1/runs/run-event-test/baseline?version=3.2.0_P",
                 json={"baseline": True, "replace_existing": True},
             )
             assert res.status_code == 200

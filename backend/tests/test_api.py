@@ -14,6 +14,12 @@ async def test_live_api_endpoints() -> None:
         assert health.status_code == 200
         health_data = health.json()
         assert health_data["mongodb_connected"] is True
+        # deploy/mongo-seed.js exercises isolation across versions. The imported
+        # fast-run dataset below covers the production single-version layout.
+        if health_data["counts"]["perf_runs"] == 28:
+            assert health_data["counts"]["perf_benchmarks"] == 523
+            await _check_seed_versions(client)
+            return
         assert health_data["counts"]["perf_runs"] == 5
         assert health_data["counts"]["perf_benchmarks"] == 270
 
@@ -184,3 +190,74 @@ async def test_live_api_endpoints() -> None:
         cmp_data = cmp_res.json()
         assert cmp_data["baseline"]["series_key"] == preset["baseline_key"]
         assert len(cmp_data["diff_rows"]) == 10
+
+
+async def _check_seed_versions(client: AsyncClient) -> None:
+    async def get(path: str, **params: str) -> dict:
+        response = await client.get(f"/api/v1/{path}", params=params)
+        assert response.status_code == 200, path
+        return response.json()
+
+    expected = {
+        "3.3.0_DEV": (3, 51),
+        "3.2.0_P": (6, 130),
+        "3.2.1_RC1": (4, 66),
+        "3.1.0_P": (6, 119),
+        "3.0.0_P": (5, 91),
+        "2.9.0_P": (4, 66),
+    }
+    versions = (await get("versions"))["versions"]
+    assert versions == list(expected)
+    latest, older = versions[:2]
+    assert (await get("versions/counts")) == {"runs": 3, "benchmarks": 51}
+    assert (await get("analytics/overview"))["benchmarks"] == 51
+    marked = set()
+    series = {}
+    for version, (run_count, points) in expected.items():
+        counts = await get("versions/counts", version=version)
+        assert counts == {"runs": run_count, "benchmarks": points}
+        runs = await get("runs", version=version, page="1", page_size="10")
+        assert runs["total"] == runs["stats"]["total_runs"] == len(runs["runs"]) == run_count
+        assert all(r["build_info"]["version"] == version for r in runs["runs"])
+        summary = await get("analytics/overview", version=version)
+        assert summary["stats"]["total_runs"] == run_count
+        assert summary["benchmarks"] == summary["performance"]["benchmarks"] == points
+        assert len(summary["recent"]) == min(run_count, 5)
+        assert all(r["version"] == version for r in summary["recent"])
+        facets = await get("filters", version=version)
+        assert facets["versions"] == [version]
+        assert facets["scope_counts"]["all"] == points
+        records = await get("records", version=version)
+        assert records["total"] == points
+        assert {r["version"] for r in records["records"]} == {version}
+        marked.update(r["benchmark_id"] for r in records["records"] if r["baseline"])
+        curves = (await get("series", version=version))["series"]
+        assert {s["version"] for s in curves} == {version}
+        series[version] = {s["testcase_id"]: s["series_key"] for s in curves}
+
+    evolution = await get("baselines/evolution")
+    assert marked == {r["benchmark_id"] for r in evolution["records"]}
+    assert (await get("records", version="unknown"))["total"] == 0
+    run = "run-20261217-3.3.0dev-cluster-mix"
+    assert (await get("versions", run_id=run))["run_version"] == latest
+    assert (await get("records", version=older, run_id=run))["total"] == 0
+    point = "bm-330cm-acg_gw_aggregate_least_conn_1k_1k-c600"
+    for endpoint in ("benchmarks/detail", "benchmarks/traces"):
+        denied = await client.get(
+            f"/api/v1/{endpoint}", params={"benchmark_id": point, "version": older}
+        )
+        assert denied.status_code == 404
+        result = await get(endpoint, version=latest, benchmark_id=point)
+        assert result["benchmark_id"] == point
+        if endpoint.endswith("traces"):
+            assert result["items"]
+
+    common = sorted(series[older].keys() & series[latest].keys())[0]
+    payload = {"baseline_key": series[older][common], "target_keys": [series[latest][common]]}
+    compare = "/api/v1/compare"
+    assert (await client.post(compare, json=payload)).status_code == 404
+    allowed = await client.post(
+        compare, params={"base_version": older, "version": latest}, json=payload
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["baseline"]["version"] == older

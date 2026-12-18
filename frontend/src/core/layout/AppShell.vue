@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef, watch } from 'vue'
-import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { NButton } from 'naive-ui'
+import { RouterLink, RouterView, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { fetchVersionCounts } from '@/core/api/platformApi'
+import { NButton, NEmpty, NSelect, NSkeleton } from 'naive-ui'
 import {
   Activity,
-  Blocks,
   Database,
   Menu,
   Moon,
@@ -18,16 +18,58 @@ import type { ModuleNavItem } from '@/core/registry/types'
 import { usePlatformStore } from '@/core/state/platformStore'
 
 const route = useRoute()
+const router = useRouter()
 const {
   health,
+  versions,
+  versionReady,
+  versionError,
+  currentVersion,
   loading,
-  platformInfo,
   theme,
   sidebarCollapsed,
   refreshPlatformState,
   toggleSidebar,
   toggleTheme,
 } = usePlatformStore()
+
+const versionOptions = computed(() => versions.value.map(value => ({ label: value, value })))
+const validVersion = computed(() => versions.value.includes(currentVersion.value))
+const counts = shallowRef<{ runs: number; benchmarks: number }>()
+const viewKey = computed(() => {
+  if (route.name === 'platform-overview') return 'overview'
+  const mode = route.name === 'compare' ? route.query.base_version : ''
+  return JSON.stringify([currentVersion.value, mode])
+})
+
+watch(currentVersion, async (version, _, onCleanup) => {
+  counts.value = undefined
+  if (!version || !validVersion.value) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const data = await fetchVersionCounts(version, controller.signal)
+    if (!controller.signal.aborted) counts.value = data
+  } catch {
+    // Keep health and version navigation available if counts cannot be loaded.
+  }
+}, { immediate: true })
+
+function switchVersion(version: string) {
+  if (version === currentVersion.value) return
+  const query: LocationQueryRaw = { version }
+  if (route.name === 'runs') {
+    for (const key of ['deploy_mode', 'baseline', 'time', 'from', 'to', 'page_size', 'sort_by', 'sort_order']) {
+      if (route.query[key]) query[key] = route.query[key]
+    }
+  }
+  const path = route.params.runId ? '/' : route.path
+  void router.push({ path, query })
+}
+
+function reloadVersions() {
+  window.location.reload()
+}
 
 const mobileNavOpen = shallowRef(false)
 const navGroups = collectNavGroups()
@@ -80,7 +122,7 @@ onMounted(() => {
     >
       <!-- Brand -->
       <div class="flex h-13 items-center justify-between border-b border-[var(--border-hairline)] px-3">
-        <RouterLink to="/" class="flex min-w-0 items-center gap-2.5">
+        <RouterLink :to="{ path: '/', query: { version: currentVersion } }" class="flex min-w-0 items-center gap-2.5">
           <div
             class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-sm)] bg-[var(--ink-primary)] text-[var(--bg-surface)]"
           >
@@ -118,7 +160,7 @@ onMounted(() => {
           <RouterLink
             v-for="item in group.items"
             :key="item.id"
-            :to="item.to"
+            :to="{ path: item.to, query: { version: currentVersion } }"
             :title="sidebarCollapsed ? item.label : undefined"
             :aria-current="isNavItemActive(item) ? 'page' : undefined"
             class="relative flex items-center gap-2.5 rounded-[var(--r-md)] px-2.5 py-2 text-[12.5px] font-medium transition-colors"
@@ -201,18 +243,9 @@ onMounted(() => {
           </div>
 
           <div class="flex shrink-0 items-center gap-2">
-            <!-- Loaded Modules Link -->
-            <RouterLink
-              to="/platform"
-              class="hidden items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono-num text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
-            >
-              <Blocks class="h-3 w-3 text-[var(--accent-cobalt)]" />
-              <span>{{ platformInfo?.modules.length ?? 1 }} 模块</span>
-            </RouterLink>
-
             <!-- Compact DB Health Indicator -->
             <div
-              class="inline-flex items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono-num text-[11px] text-[var(--ink-secondary)]"
+              class="hidden items-center gap-1.5 font-mono-num text-[11px] text-[var(--ink-secondary)] md:inline-flex"
             >
               <span
                 class="h-1.5 w-1.5 rounded-full"
@@ -223,14 +256,26 @@ onMounted(() => {
                 }"
               />
               <Database class="h-3 w-3 text-[var(--ink-muted)]" />
-              <span v-if="route.name === 'platform-overview' && health">
-                <span class="hidden sm:inline">API 可用 · </span>MongoDB {{ health.mongodb_connected ? '已连接' : '未连接' }}
+              <span v-if="health?.mongodb_connected && counts">
+                {{ counts.runs }} 轮 · {{ counts.benchmarks }} 点
               </span>
-              <span v-else-if="health?.mongodb_connected">
-                {{ health.counts.perf_runs ?? 0 }} 轮 · {{ health.counts.perf_benchmarks ?? 0 }} 点
-              </span>
+              <span v-else-if="health?.mongodb_connected">MongoDB 已连接</span>
               <span v-else>{{ loading ? '连接中…' : health ? '数据库未连接' : '状态未知' }}</span>
             </div>
+
+            <span v-if="versions.length" class="hidden pl-2 text-xs text-[var(--ink-secondary)] sm:inline">版本</span>
+            <NSelect
+              v-if="versions.length"
+              aria-label="选择压测版本"
+              class="font-mono-num platform-version"
+              style="width: clamp(132px, 16vw, 192px)"
+              size="small"
+              filterable
+              placeholder="搜索版本"
+              :value="validVersion ? currentVersion : null"
+              :options="versionOptions"
+              @update:value="switchVersion"
+            />
 
             <!-- Light / Dark Theme Switch -->
             <NButton
@@ -251,7 +296,17 @@ onMounted(() => {
       </header>
 
       <main id="main-content" class="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 sm:px-6">
-        <RouterView />
+        <NSkeleton v-if="!versionReady" height="130px" />
+        <NEmpty v-else-if="versionError || !versions.length" class="py-16"
+          :description="versionError ? '版本加载失败，' + versionError : '暂无带版本的压测轮次'">
+          <template #extra><NButton size="small" @click="reloadVersions">重新加载</NButton></template>
+        </NEmpty>
+        <NEmpty v-else-if="!validVersion" class="py-16" description="链接中的版本不存在，请重新选择版本">
+          <template #extra>
+            <NButton size="small" @click="switchVersion(versions[0])">前往最近版本</NButton>
+          </template>
+        </NEmpty>
+        <RouterView v-else :key="viewKey" />
       </main>
     </div>
   </div>

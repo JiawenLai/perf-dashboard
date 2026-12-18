@@ -54,9 +54,14 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 
 ### 性能分析模块接口（`modules/analytics/router.py`）
 
+普通查询和基线写入使用单个 `version` 参数，省略时采用最近一次压测所属的版本。工况通过 `run_id` 关联所属版本。读取档位、轨迹或标注基线时，如果所属轮次与指定版本不一致，接口返回 404。
+
 | 方法与路径 | 读写 | 说明 |
 | :--- | :--- | :--- |
-| `GET /api/v1/analytics/overview` | 只读 | 工作台全库统计、最近 5 轮摘要，以及按 `started_from` 和 `started_to`（含边界，未指定时不限）聚合的性能指标及趋势。由 `PlatformModule.overview` 注册的异步组件在对应后端模块启用时加载。仅查询 MongoDB，不加载时间桶、节点分布和单请求文件。 |
+| `GET /api/v1/versions` | 只读 | 非空版本按各自最近的 `started_at` 降序排列。可传 `run_id` 解析旧链接的 `run_version`。 |
+| `GET /api/v1/versions/counts` | 只读 | 当前版本的轮次和工况点数量，供顶栏展示。 |
+| `GET /api/v1/baselines/evolution` | 只读 | 仅在打开跨版本演进时请求，返回各版本已标注基线的工况。 |
+| `GET /api/v1/analytics/overview` | 只读 | 当前版本工作台统计、最近 5 轮摘要，以及按 `started_from` 和 `started_to`（含边界，未指定时不限）聚合的性能指标及趋势。由 `PlatformModule.overview` 注册的异步组件在对应后端模块启用时加载。仅查询 MongoDB，不加载时间桶、节点分布和单请求文件。 |
 | `GET /api/v1/filters` | 只读 | 返回指定 `scope` 下的筛选项枚举（版本、用例、路由类型、算法、输入规格等）、各维度数量及并发/时间范围 |
 | `GET /api/v1/records` | 只读 | 多维条件查询明细记录（支持 `router_algorithm`、`test_mode`、`slo_status`、`has_errors`），返回汇总 KPI（`RecordsSummary`）和按曲线分组的 `PerfSeries` |
 | `GET /api/v1/benchmarks/detail` | 只读 | 按 `benchmark_id` 按需获取单压测点 10s 时序桶、3 节点均衡及持久化追踪文件元信息 |
@@ -64,7 +69,7 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 | `GET /api/v1/runs` | 只读 | 查询压测轮次列表（支持单表分页 `page`/`page_size`、筛选 `deploy_mode`/`baseline`/`version`/`test_mode`/`started_from`/`started_to`/`q` 与排序 `sort_by=started_at\|build_time\|version\|duration_s`）；分页查询默认 `include_stats=false`，**仅查 `perf_runs` 单表**（不关联 `perf_benchmarks`），并返回 `total`、`total_pages`、`stats` 与筛选项枚举 |
 | `PATCH /api/v1/runs/{run_id}/baseline` | **写入** | 原子更新 `perf_runs.is_baseline` 布尔字段；`replace_existing=true` 时自动清除同 `build_info.version + deploy_mode` 下其他轮次的基线标记，并发布 `analytics.baseline_updated` 领域事件 |
 | `GET /api/v1/series` | 只读 | 返回可选对比曲线列表（`{run_id}::{testcase_id}`）及系统自动生成的对比预设（`ComparePreset`）；支持 `?baseline_only=true` |
-| `POST /api/v1/compare` | 只读 | 将 1 组基准曲线与 1~3 组目标曲线按 `concurrency` 对齐对比，返回各项指标差值、SLO 迁移及 `verdict` 结论 |
+| `POST /api/v1/compare` | 只读 | 可显式传入 `base_version` 指定基准所属版本，目标均属于 `version`。将 1 组基准曲线与 1~3 组目标曲线按 `concurrency` 对齐对比，返回各项指标差值、SLO 迁移及 `verdict` 结论 |
 
 > 查询上限说明：`PerfRepository` 中 `find_records` / `find_all_docs` 单次最多返回 `5000` 条，`find_docs_by_series_pairs` / `find_docs_by_run_id` 最多返回 `2000` 条。
 
@@ -78,8 +83,8 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 | `/` | `runs` | `analytics` | `modules/analytics/features/runs/RunsListView.vue` | 单表分页浏览压测轮次（7 核心列）、多维筛选排序、跨页勾选对比、标注/取消版本基线 |
 | `/runs/:runId` | `run-detail` | `analytics` | `modules/analytics/features/runs/RunDetailView.vue` | 单轮压测报告（精简顶栏 + 3 标签页：概览、全量明细、趋势分析） |
 | `/runs/:runId/benchmarks/:benchmarkId` | `benchmark-detail` | `analytics` | `modules/analytics/features/runs/BenchmarkDetailView.vue` | 可分享的独立并发档位详情页（支持 `?tab=&node=&trace=` 直链、同场景并发快切、10s 时间轴/3节点均衡、单请求轨迹与 `AcgLifecycleVisualizer.vue` 双层网关 16 点 U 型架构 + 5 泳道微秒时间轴） |
-| `/baselines` | `baselines` | `analytics` | `modules/analytics/features/baselines/BaselineView.vue` | 仅聚焦官方已标注基线版本（`baseline_only=true`），双 Tab 呈现「版本档案」三列矩阵与「跨版本演进」（支持 `SLO 最高并发` 及过 ACG / TTFT / E2E / 成功率趋势，点击直达并发档位详情页） |
-| `/compare` | `compare` | `analytics` | `modules/analytics/features/compare/CompareView.vue` | 两轮压测（基准 A vs 目标 B）全场景多指标对比（支持 `?a=&b=&tab=&scenario=` 直链、形态/SLO 差异提示、按指标汇总总览与逐档双线叠加明细） |
+| `/baselines` | `baselines` | `analytics` | `modules/analytics/features/baselines/BaselineView.vue` | 仅聚焦官方已标注基线版本（`baseline_only=true`），双 Tab 呈现「当前版本档案」单机与集群基线与「跨版本演进」（支持 `SLO 最高并发` 及过 ACG / TTFT / E2E / 成功率趋势，点击直达并发档位详情页） |
+| `/compare` | `compare` | `analytics` | `modules/analytics/features/compare/CompareView.vue` | 两轮压测（基准 A vs 目标 B）全场景多指标对比（支持 `?version=&base_version=&a=&b=&tab=&scenario=` 直链、形态/SLO 差异提示、按指标汇总总览与逐档双线叠加明细） |
 
 ## 相关文档
 

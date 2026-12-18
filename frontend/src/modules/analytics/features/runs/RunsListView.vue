@@ -109,7 +109,6 @@ function parseInitialTimeRange(): TimeRangeValue {
 // Filter, sort & pagination state (server-side single-table on perf_runs)
 const baselineFilter = shallowRef<BaselineFilter>(parseInitialBaseline())
 const topoFilter = shallowRef<TopoFilter>(parseInitialTopo())
-const versionFilter = shallowRef<string | null>(parseQueryStr(route.query.version) || null)
 const testModeFilter = shallowRef<string | null>(parseQueryStr(route.query.test_mode) || null)
 const timeRange = shallowRef<TimeRangeValue>(parseInitialTimeRange())
 const keywordInput = shallowRef<string>(parseQueryStr(route.query.q))
@@ -125,7 +124,6 @@ const runs = shallowRef<RunSummary[]>([])
 const allBaselineRuns = shallowRef<RunSummary[]>([])
 const total = shallowRef<number>(0)
 const totalPages = shallowRef<number>(1)
-const availableVersions = shallowRef<string[]>([])
 const availableTestModes = shallowRef<string[]>([])
 const stats = shallowRef<RunListStats>({
   total_runs: 0,
@@ -157,10 +155,6 @@ watch(keywordInput, (val) => {
   }, 240)
 })
 
-const versionOptions = computed<SelectOption[]>(() =>
-  availableVersions.value.map((v) => ({ label: v, value: v })),
-)
-
 const testModeOptions = computed<SelectOption[]>(() =>
   availableTestModes.value.map((m) => ({ label: formatTestModeCn(m), value: m })),
 )
@@ -169,17 +163,15 @@ const hasActiveFilters = computed(
   () =>
     baselineFilter.value !== 'all' ||
     topoFilter.value !== 'all' ||
-    versionFilter.value !== null ||
     testModeFilter.value !== null ||
     isTimeRangeActive(timeRange.value) ||
     debouncedKeyword.value !== '',
 )
 
 function syncUrlQuery() {
-  const query: Record<string, string> = {}
+  const query: Record<string, string> = { version: String(route.query.version) }
   if (baselineFilter.value !== 'all') query.baseline = baselineFilter.value
   if (topoFilter.value !== 'all') query.deploy_mode = topoFilter.value
-  if (versionFilter.value) query.version = versionFilter.value
   if (testModeFilter.value) query.test_mode = testModeFilter.value
   if (timeRange.value.preset) {
     query.time = timeRange.value.preset
@@ -223,7 +215,6 @@ async function loadRuns() {
               ? false
               : null,
         deployMode: topoFilter.value === 'all' ? null : topoFilter.value,
-        version: versionFilter.value,
         testMode: testModeFilter.value,
         q: debouncedKeyword.value || null,
         startedFrom: timeRange.value.from,
@@ -241,7 +232,6 @@ async function loadRuns() {
     runs.value = res.runs
     total.value = res.total
     totalPages.value = res.total_pages
-    availableVersions.value = res.available_versions
     availableTestModes.value = res.available_test_modes
     stats.value = res.stats
 
@@ -262,7 +252,6 @@ watch(
   [
     baselineFilter,
     topoFilter,
-    versionFilter,
     testModeFilter,
     timeRange,
     debouncedKeyword,
@@ -297,11 +286,6 @@ function setTopoFilter(val: TopoFilter) {
   page.value = 1
 }
 
-function onVersionChange(val: string | null) {
-  versionFilter.value = val
-  page.value = 1
-}
-
 function onTestModeChange(val: string | null) {
   testModeFilter.value = val
   page.value = 1
@@ -324,7 +308,6 @@ function onPageSizeUpdate(nextSize: number) {
 function resetFilters() {
   baselineFilter.value = 'all'
   topoFilter.value = 'all'
-  versionFilter.value = null
   testModeFilter.value = null
   timeRange.value = createEmptyTimeRange()
   keywordInput.value = ''
@@ -465,7 +448,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
           {{ stats.total_runs }}
         </div>
         <div class="mt-0.5 font-mono-num text-[11px] text-[var(--ink-muted)]">
-          覆盖 {{ availableVersions.length }} 个版本 · {{ availableTestModes.length }} 种测试方式
+          覆盖 {{ availableTestModes.length }} 种测试方式
         </div>
       </button>
 
@@ -538,18 +521,6 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
           <NRadioButton value="cluster">3节点集群</NRadioButton>
         </NRadioGroup>
 
-        <!-- Version Select -->
-        <NSelect
-          :value="versionFilter"
-          :options="versionOptions"
-          size="small"
-          clearable
-          placeholder="全部版本"
-          style="width: 132px"
-          class="font-mono-num"
-          @update:value="onVersionChange"
-        />
-
         <!-- Test Mode Select -->
         <NSelect
           :value="testModeFilter"
@@ -572,7 +543,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
           v-model:value="keywordInput"
           size="small"
           clearable
-          placeholder="搜索轮次 ID / 版本 / 分支…"
+          placeholder="搜索轮次 ID / 分支…"
           style="width: 212px"
         >
           <template #prefix>

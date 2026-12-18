@@ -11,6 +11,9 @@ class FakeBaselineRepo:
     def __init__(self, runs: list[dict[str, Any]]) -> None:
         self.runs = runs
 
+    async def list_versions(self) -> list[str]:
+        return ["3.2.0_P", "3.1.0_P"]
+
     async def find_run_by_id(self, run_id: str) -> dict[str, Any] | None:
         return next((r for r in self.runs if r["run_id"] == run_id), None)
 
@@ -74,6 +77,14 @@ async def test_set_run_baseline_locks_version_and_replaces_same_version_mode() -
     app.dependency_overrides[get_perf_repository] = lambda: fake_repo
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            wrong_version = await client.patch(
+                "/api/v1/runs/run-v1-new/baseline?version=3.1.0_P",
+                json={"baseline": True, "replace_existing": True},
+            )
+            assert wrong_version.status_code == 404
+            assert fake_runs[0]["is_baseline"] is True
+            assert fake_runs[2]["is_baseline"] is False
+
             res = await client.patch(
                 "/api/v1/runs/run-v1-new/baseline",
                 json={"baseline": True, "replace_existing": True},

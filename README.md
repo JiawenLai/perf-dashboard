@@ -26,9 +26,9 @@ cp .env.example .env
 # 2. 若本地无 MongoDB，可一键拉起容器（自动创建 perf_runs / perf_benchmarks 与 6 个索引）
 docker compose --profile local-mongo up -d mongo
 
-# 3. 导入真实压测数据（5 轮次 / 270 工况点，同时满足 tests/test_api.py 集成测试）
-#    需先在压测机用 deploy/import_real_runs.py build 生成数据包，详细命令见 docs/deployment.md
-#    仅本地演示（28 轮次 / 523 工况点，不满足 test_api.py 断言）可改用：
+# 3. 增量导入真实压测数据，自动识别版本并保留历史轮次
+#    需先在压测机用 deploy/import_real_runs.py build 生成数据包，再执行 import --dry-run 预检，详细命令见 docs/deployment.md
+#    仅本地演示（28 轮次 / 523 工况点，勿在已有数据的库上运行）可改用：
 # docker compose --profile local-mongo exec -T mongo mongosh \
 #   "mongodb://admin:change_me_123@127.0.0.1:27017/perf_db?authSource=admin" < deploy/mongo-seed.js
 

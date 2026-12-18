@@ -5,6 +5,8 @@ import {
   NAlert,
   NButton,
   NSelect,
+  NRadioButton,
+  NRadioGroup,
   NTab,
   NTabs,
   NTag,
@@ -18,6 +20,7 @@ import {
   Link2,
   TrendingUp,
 } from 'lucide-vue-next'
+import { usePlatformStore } from '@/core/state/platformStore'
 import BuildInfoPopover from '@/modules/analytics/components/BuildInfoPopover.vue'
 import type { RunSummary } from '@/modules/analytics/types/analytics'
 import { formatBuildTime, formatDateTime } from '@/shared/utils/format'
@@ -34,6 +37,19 @@ const message = useMessage()
 
 function parseQueryStr(v: unknown): string {
   return typeof v === 'string' ? v.trim() : ''
+}
+
+const { versions, currentVersion } = usePlatformStore()
+const baseVersion = parseQueryStr(route.query.base_version)
+const alternativeVersions = computed(() => versions.value
+  .filter(value => value !== currentVersion.value)
+  .map(value => ({ value, label: value })))
+
+function changeBaseVersion(version?: string) {
+  void router.push({
+    name: 'compare',
+    query: { version: currentVersion.value, base_version: version, b: runBId.value || undefined },
+  })
 }
 
 const initialRunA = parseQueryStr(route.query.a)
@@ -65,6 +81,7 @@ const {
   resolvedScenarioFromSeries,
   swapRuns,
 } = useRunCompare({
+  baseVersion,
   initialRunA: initialRunA || undefined,
   initialRunB: initialRunB || undefined,
   initialRuns,
@@ -99,7 +116,8 @@ watch(
   [runAId, runBId, activeTab, selectedScenarioKey],
   ([a, b, tab, scenario]) => {
     if (!a && !b) return
-    const nextQuery: Record<string, string> = {}
+    const nextQuery: Record<string, string> = { version: currentVersion.value }
+    if (baseVersion) nextQuery.base_version = baseVersion
     if (a) nextQuery.a = a
     if (b) nextQuery.b = b
     if (tab === 'detail') {
@@ -130,7 +148,7 @@ function formatRunOption(r: RunSummary): string {
 }
 
 const runAOptions = computed<SelectOption[]>(() =>
-  runs.value.map((r) => ({
+  runs.value.filter(r => r.build_info.version === (baseVersion || currentVersion.value)).map((r) => ({
     value: r.run_id,
     label: formatRunOption(r),
     disabled: r.run_id === runBId.value,
@@ -138,7 +156,7 @@ const runAOptions = computed<SelectOption[]>(() =>
 )
 
 const runBOptions = computed<SelectOption[]>(() =>
-  runs.value.map((r) => ({
+  runs.value.filter(r => r.build_info.version === currentVersion.value).map((r) => ({
     value: r.run_id,
     label: formatRunOption(r),
     disabled: r.run_id === runAId.value,
@@ -173,8 +191,18 @@ async function copyShareLink() {
     <!-- Top A vs B Run Picker -->
     <section class="bench-panel space-y-3 p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="text-xs font-semibold text-[var(--ink-secondary)]">
-          选择两轮压测进行全场景多指标对比（基准 A → 目标 B）
+        <div class="flex flex-wrap items-center gap-3">
+          <NRadioGroup size="small" :value="Boolean(baseVersion)" name="comparison-mode"
+            @update:value="cross => changeBaseVersion(cross ? alternativeVersions[0]?.value : undefined)">
+            <NRadioButton :value="false">同版本对比</NRadioButton>
+            <NRadioButton :value="true" :disabled="!alternativeVersions.length">跨版本对比</NRadioButton>
+          </NRadioGroup>
+          <template v-if="baseVersion">
+            <span class="text-xs text-[var(--ink-secondary)]">基准版本 A</span>
+            <NSelect size="small" style="width: 170px" filterable :options="alternativeVersions"
+              :value="baseVersion" @update:value="changeBaseVersion" />
+            <span class="text-xs text-[var(--ink-secondary)]">目标版本 B · {{ currentVersion }}</span>
+          </template>
         </div>
         <NButton size="tiny" secondary @click="copyShareLink">
           <template #icon>
@@ -234,7 +262,7 @@ async function copyShareLink() {
         </div>
 
         <!-- Swap A <-> B -->
-        <div class="flex items-center justify-center">
+        <div v-if="!baseVersion" class="flex items-center justify-center">
           <NButton
             size="small"
             secondary
