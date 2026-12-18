@@ -1,7 +1,8 @@
 import math
 import re
 from collections import defaultdict
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from app.core.metrics import LLM_INFERENCE_PROFILE, MetricProfile
@@ -19,6 +20,11 @@ from app.modules.analytics.schemas import (
     FilterFacetsResponse,
     MetricDelta,
     NodeBalanceStat,
+    OverviewPeak,
+    OverviewPerformance,
+    OverviewResponse,
+    OverviewRun,
+    OverviewTrendPoint,
     PerfRecord,
     PerfSeries,
     RecordsResponse,
@@ -217,6 +223,145 @@ def _parse_trace_file(raw: Any, trace_storage_dir: str | None) -> TraceFileInfo 
         total_count=_as_int(raw.get("total_count")) or 0,
         size_bytes=_as_int(raw.get("size_bytes")) or 0,
         available=available,
+    )
+
+
+@dataclass
+class _Mean:
+    weighted_sum: float = 0
+    weight: int = 0
+
+    def add(self, value: float | None, weight: int = 1) -> None:
+        if value is not None and weight > 0:
+            self.weighted_sum += value * weight
+            self.weight += weight
+
+    @property
+    def value(self) -> float | None:
+        return self.weighted_sum / self.weight if self.weight else None
+
+
+@dataclass
+class _OverviewAggregate:
+    benchmarks: int = 0
+    passed: int = 0
+    failed: int = 0
+    success: _Mean = field(default_factory=_Mean)
+    ttft: _Mean = field(default_factory=_Mean)
+    e2el: _Mean = field(default_factory=_Mean)
+    gateway: _Mean = field(default_factory=_Mean)
+    rps: _Mean = field(default_factory=_Mean)
+    peak: PerfRecord | None = None
+
+    @property
+    def slo_rate(self) -> float | None:
+        evaluated = self.passed + self.failed
+        return self.passed / evaluated if evaluated else None
+
+    def add(self, record: PerfRecord) -> None:
+        self.benchmarks += 1
+        self.passed += record.slo_passed is True
+        self.failed += record.slo_passed is False
+        counts = record.counts
+        if counts.total > 0 and counts.total == counts.succeeded + counts.failed + counts.cancelled:
+            self.success.add(counts.succeeded / counts.total, counts.total)
+        self.ttft.add(record.mean_ttft, counts.succeeded)
+        self.e2el.add(record.mean_e2el, counts.succeeded)
+        phases = record.acg_lifecycle_us
+        if phases and record.access_path != "direct" and record.router_type != "direct":
+            request_us = phases.req_to_mock.mean if phases.req_to_mock else None
+            response_us = phases.resp_to_perf.mean if phases.resp_to_perf else None
+            if request_us is not None and response_us is not None:
+                self.gateway.add((request_us + response_us) / 1000, counts.succeeded)
+        self.rps.add(record.rps)
+        if record.rps is not None and (
+            self.peak is None or self.peak.rps is None or record.rps > self.peak.rps
+        ):
+            self.peak = record
+
+
+def _timestamp(value: datetime) -> float:
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)).timestamp()
+
+
+def build_overview(
+    metadata: dict[str, Any],
+    totals: dict[str, int],
+    recent_runs: list[dict[str, Any]],
+    performance_runs: list[dict[str, Any]],
+    benchmarks: list[dict[str, Any]],
+) -> OverviewResponse:
+    run_map = {run["run_id"]: run for run in recent_runs + performance_runs}
+    selected = {run["run_id"] for run in performance_runs}
+    recent = {run["run_id"]: [0, 0, 0] for run in recent_runs}
+    timestamps = {
+        run["run_id"]: _timestamp(run["started_at"])
+        for run in performance_runs
+        if isinstance(run.get("started_at"), datetime)
+    }
+    span = max(timestamps.values()) - min(timestamps.values()) if timestamps else 0
+    bucket_hours = 1 if span <= 48 * 3600 else 24 * math.ceil(span / (60 * 86400))
+    bucket_seconds = bucket_hours * 3600
+    buckets: dict[int, _OverviewAggregate] = defaultdict(_OverviewAggregate)
+    overall = _OverviewAggregate()
+    for doc in benchmarks:
+        run_id = doc["run_id"]
+        record = normalize_record(doc, run_map[run_id])
+        if run_id in recent:
+            recent[run_id][0] += 1
+            recent[run_id][1] += record.slo_passed is True
+            recent[run_id][2] += record.slo_passed is False
+        if run_id in selected:
+            overall.add(record)
+            if run_id in timestamps:
+                buckets[int(timestamps[run_id] // bucket_seconds)].add(record)
+
+    recent_summaries = []
+    for run in recent_runs:
+        run_id = run["run_id"]
+        build = parse_build_info(run.get("build_info"))
+        count, passed, failed = recent[run_id]
+        recent_summaries.append(OverviewRun(
+            run_id=run_id,
+            started_at=run.get("started_at"),
+            product=build.product,
+            version=build.version,
+            deploy_mode=run.get("deploy_mode") or "single",
+            test_mode=run.get("test_mode") or "step_steady",
+            benchmarks=count,
+            slo_passed=passed,
+            slo_failed=failed,
+        ))
+    peak = overall.peak
+    return OverviewResponse(
+        stats=metadata["stats"],
+        baseline_versions=len(metadata["baseline_versions"]),
+        test_modes=len(metadata["available_test_modes"]),
+        recent=recent_summaries,
+        performance=OverviewPerformance(
+            benchmarks=overall.benchmarks,
+            slo_passed=overall.passed,
+            slo_failed=overall.failed,
+            success_rate=overall.success.value,
+            mean_ttft_ms=overall.ttft.value,
+            mean_e2el_ms=overall.e2el.value,
+            mean_gateway_ms=overall.gateway.value,
+            mean_rps=overall.rps.value,
+            peak_rps=peak.rps if peak else None,
+        ),
+        trend=[
+            OverviewTrendPoint(
+                started_at=datetime.fromtimestamp(bucket * bucket_seconds, UTC),
+                slo_rate=aggregate.slo_rate,
+                mean_ttft_ms=aggregate.ttft.value,
+                mean_e2el_ms=aggregate.e2el.value,
+                peak_rps=aggregate.peak.rps if aggregate.peak else None,
+            )
+            for bucket, aggregate in sorted(buckets.items())
+        ],
+        bucket_hours=bucket_hours,
+        peak=OverviewPeak.model_validate(peak, from_attributes=True) if peak else None,
+        **totals,
     )
 
 

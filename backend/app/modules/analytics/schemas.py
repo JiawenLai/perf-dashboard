@@ -299,6 +299,63 @@ class RunListStats(BaseModel):
     cluster_count: int = 0
 
 
+class OverviewRun(BaseModel):
+    run_id: str
+    started_at: datetime | None
+    product: str
+    version: str | None
+    deploy_mode: str
+    test_mode: str
+    benchmarks: int
+    slo_passed: int
+    slo_failed: int
+
+
+class OverviewPeak(BaseModel):
+    benchmark_id: str
+    run_id: str
+    version: str | None
+    deploy_mode: str
+    test_mode: str
+    token_ratio: str | None
+    concurrency: int
+    rps: float
+
+
+class OverviewPerformance(BaseModel):
+    benchmarks: int = 0
+    slo_passed: int = 0
+    slo_failed: int = 0
+    success_rate: float | None = None
+    mean_ttft_ms: float | None = None
+    mean_e2el_ms: float | None = None
+    mean_gateway_ms: float | None = None
+    mean_rps: float | None = None
+    peak_rps: float | None = None
+
+
+class OverviewTrendPoint(BaseModel):
+    started_at: datetime
+    slo_rate: float | None
+    mean_ttft_ms: float | None
+    mean_e2el_ms: float | None
+    peak_rps: float | None
+
+
+class OverviewResponse(BaseModel):
+    stats: RunListStats
+    baseline_versions: int
+    test_modes: int
+    benchmarks: int = 0
+    requests: int = 0
+    traces: int = 0
+    recent: list[OverviewRun]
+    performance: OverviewPerformance
+    trend: list[OverviewTrendPoint]
+    bucket_hours: int
+    peak: OverviewPeak | None
+
+
 class RunListResponse(BaseModel):
     runs: list[RunSummary]
     total: int = 0

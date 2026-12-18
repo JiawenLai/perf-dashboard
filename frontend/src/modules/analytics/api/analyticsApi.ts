@@ -5,12 +5,23 @@ import type {
   DataScope,
   ExplorerFilterState,
   FilterFacetsResponse,
+  OverviewResponse,
   RecordsResponse,
   RunListResponse,
   SeriesListResponse,
   SetRunBaselineResponse,
   TraceListResponse,
 } from '@/modules/analytics/types/analytics'
+
+export function fetchOverview(
+  range: { from: string | null; to: string | null },
+  signal?: AbortSignal,
+): Promise<OverviewResponse> {
+  const params = new URLSearchParams()
+  if (range.from) params.set('started_from', range.from)
+  if (range.to) params.set('started_to', range.to)
+  return requestJson<OverviewResponse>(`/analytics/overview?${params.toString()}`, { signal })
+}
 
 export function fetchFilterFacets(
   scope: DataScope,

@@ -7,6 +7,7 @@
 平台以 **“微内核底座 + 垂直业务模块”** 架构组织，便于持续扩展压测资产管理（`infra`）、压测任务编排、数据入库网关与质量门禁等新能力：
 
 1. **平台工作台与扩展底座（Platform — `/platform`）**
+   - 工作台展示全库统计、动态链路示意、按时间范围汇总的性能指标、最近压测轮次和告警区
    - 后端提供 `ModuleRegistry`、`EventBus`、`MetricRegistry`、`RunnerAdapter` 插件协议及 `/api/v1/platform/info` 能力发现接口
    - 前端提供可折叠左侧模块化导航 `AppShell`、`PlatformModule` 注册中心、统一 `httpClient` 与通用 SSE 实时流封装（`useEventStream`）
 2. **性能看板与基线分析模块（Analytics — `/`、`/runs/:runId`、`/runs/:runId/benchmarks/:benchmarkId`、`/baselines`、`/compare`）**

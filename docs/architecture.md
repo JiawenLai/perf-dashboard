@@ -38,7 +38,7 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
   │   └── state/                 平台全局轻量响应式状态（platformStore）
   ├── shared/                跨模块共享层（EChartCanvas、DeltaPill、SloBadge、GrafanaTimeRangePicker、format、timeRange）
   ├── modules/               垂直业务模块
-  │   ├── platform/          平台工作台（/platform）：展示已加载模块、指标体系与扩展插槽
+  │   ├── platform/          平台工作台（/platform）：按注册清单加载业务概览，页面可见时每 30 秒单独刷新健康状态
   │   └── analytics/         性能看板模块（runs、baselines、compare、explorer）
   └── router/index.ts        自动从 core/registry 收集全部模块路由
 ```
@@ -56,6 +56,7 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 
 | 方法与路径 | 读写 | 说明 |
 | :--- | :--- | :--- |
+| `GET /api/v1/analytics/overview` | 只读 | 工作台全库统计、最近 5 轮摘要，以及按 `started_from` 和 `started_to`（含边界，未指定时不限）聚合的性能指标及趋势。由 `PlatformModule.overview` 注册的异步组件在对应后端模块启用时加载。仅查询 MongoDB，不加载时间桶、节点分布和单请求文件。 |
 | `GET /api/v1/filters` | 只读 | 返回指定 `scope` 下的筛选项枚举（版本、用例、路由类型、算法、输入规格等）、各维度数量及并发/时间范围 |
 | `GET /api/v1/records` | 只读 | 多维条件查询明细记录（支持 `router_algorithm`、`test_mode`、`slo_status`、`has_errors`），返回汇总 KPI（`RecordsSummary`）和按曲线分组的 `PerfSeries` |
 | `GET /api/v1/benchmarks/detail` | 只读 | 按 `benchmark_id` 按需获取单压测点 10s 时序桶、3 节点均衡及持久化追踪文件元信息 |
@@ -73,7 +74,7 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 
 | 路由 | 名称 | 所属模块 | 组件 | 职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| `/platform` | `platform-overview` | `platform` | `modules/platform/views/PlatformOverviewView.vue` | 查看平台已加载模块、后端指标体系、执行器插槽与健康状态 |
+| `/platform` | `platform-overview` | `platform` | `modules/platform/views/PlatformOverviewView.vue` | 展示压测链路、时段性能汇总、最近压测轮次和告警区 |
 | `/` | `runs` | `analytics` | `modules/analytics/features/runs/RunsListView.vue` | 单表分页浏览压测轮次（7 核心列）、多维筛选排序、跨页勾选对比、标注/取消版本基线 |
 | `/runs/:runId` | `run-detail` | `analytics` | `modules/analytics/features/runs/RunDetailView.vue` | 单轮压测报告（精简顶栏 + 4 标签页：概览、全量明细、矩阵与多算法、扩展曲线与拐点） |
 | `/runs/:runId/benchmarks/:benchmarkId` | `benchmark-detail` | `analytics` | `modules/analytics/features/runs/BenchmarkDetailView.vue` | 可分享的独立并发档位详情页（支持 `?tab=&node=&trace=` 直链、同场景并发快切、10s 时间轴/3节点均衡、单请求轨迹与 `AcgLifecycleVisualizer.vue` 双层网关 16 点 U 型架构 + 5 泳道微秒时间轴） |

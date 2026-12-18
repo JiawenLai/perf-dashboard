@@ -1,3 +1,4 @@
+import { defineAsyncComponent } from 'vue'
 import { BookmarkCheck, GitCompareArrows, Layers } from 'lucide-vue-next'
 import type { PlatformModule } from '@/core/registry/types'
 
@@ -7,6 +8,7 @@ export const analyticsModule: PlatformModule = {
   description: '压测轮次列表、单轮指标下钻、版本基线归档及多组曲线对比 Verdict 分析',
   order: 20,
   status: 'active',
+  overview: defineAsyncComponent(() => import('./features/overview/AnalyticsOverview.vue')),
   navGroup: {
     id: 'analytics',
     label: '性能分析看板',

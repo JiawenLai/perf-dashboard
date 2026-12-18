@@ -20,6 +20,7 @@ import { usePlatformStore } from '@/core/state/platformStore'
 const route = useRoute()
 const {
   health,
+  loading,
   platformInfo,
   theme,
   sidebarCollapsed,
@@ -222,10 +223,13 @@ onMounted(() => {
                 }"
               />
               <Database class="h-3 w-3 text-[var(--ink-muted)]" />
-              <span v-if="health?.mongodb_connected">
+              <span v-if="route.name === 'platform-overview' && health">
+                <span class="hidden sm:inline">API 可用 · </span>MongoDB {{ health.mongodb_connected ? '已连接' : '未连接' }}
+              </span>
+              <span v-else-if="health?.mongodb_connected">
                 {{ health.counts.perf_runs ?? 0 }} 轮 · {{ health.counts.perf_benchmarks ?? 0 }} 点
               </span>
-              <span v-else>连接中…</span>
+              <span v-else>{{ loading ? '连接中…' : health ? '数据库未连接' : '状态未知' }}</span>
             </div>
 
             <!-- Light / Dark Theme Switch -->

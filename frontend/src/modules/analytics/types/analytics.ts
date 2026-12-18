@@ -469,3 +469,60 @@ export interface TraceListResponse {
 }
 
 export type { HealthResponse } from '@/shared/types/platform'
+
+export interface OverviewRun {
+  run_id: string
+  started_at: string | null
+  product: string
+  version: string | null
+  deploy_mode: string
+  test_mode: string
+  benchmarks: number
+  slo_passed: number
+  slo_failed: number
+}
+
+export interface OverviewPerformance {
+  benchmarks: number
+  slo_passed: number
+  slo_failed: number
+  success_rate: number | null
+  mean_ttft_ms: number | null
+  mean_e2el_ms: number | null
+  mean_gateway_ms: number | null
+  mean_rps: number | null
+  peak_rps: number | null
+}
+
+export interface OverviewTrendPoint {
+  started_at: string
+  slo_rate: number | null
+  mean_ttft_ms: number | null
+  mean_e2el_ms: number | null
+  peak_rps: number | null
+}
+
+export interface OverviewPeak {
+  benchmark_id: string
+  run_id: string
+  version: string | null
+  deploy_mode: string
+  test_mode: string
+  token_ratio: string | null
+  concurrency: number
+  rps: number
+}
+
+export interface OverviewResponse {
+  stats: RunListStats
+  baseline_versions: number
+  test_modes: number
+  benchmarks: number
+  requests: number
+  traces: number
+  recent: OverviewRun[]
+  performance: OverviewPerformance
+  trend: OverviewTrendPoint[]
+  bucket_hours: number
+  peak: OverviewPeak | null
+}

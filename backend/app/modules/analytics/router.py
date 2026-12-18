@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,6 +16,7 @@ from app.modules.analytics.schemas import (
     CompareResponse,
     DataScope,
     FilterFacetsResponse,
+    OverviewResponse,
     RecordsResponse,
     RunListResponse,
     RunListStats,
@@ -28,6 +29,7 @@ from app.modules.analytics.service import (
     build_benchmark_detail_response,
     build_compare_presets,
     build_facets_response,
+    build_overview,
     build_records_response,
     build_run_summaries,
     build_series_list,
@@ -43,6 +45,28 @@ router = APIRouter(tags=["analytics"])
 
 RepoDep = Annotated[PerfRepository, Depends(get_perf_repository)]
 EventBusDep = Annotated[EventBus, Depends(get_event_bus)]
+
+
+@router.get("/analytics/overview", response_model=OverviewResponse)
+async def get_overview(
+    repo: RepoDep,
+    started_from: Annotated[datetime | None, Query()] = None,
+    started_to: Annotated[datetime | None, Query()] = None,
+) -> OverviewResponse:
+    if started_from and started_to:
+        left = started_from if started_from.tzinfo else started_from.replace(tzinfo=UTC)
+        right = started_to if started_to.tzinfo else started_to.replace(tzinfo=UTC)
+        if left > right:
+            raise HTTPException(status_code=422, detail="开始时间不能晚于结束时间")
+    metadata, totals, recent, performance = await asyncio.gather(
+        repo.get_runs_metadata(),
+        repo.get_benchmark_totals(),
+        repo.find_overview_runs(limit=5),
+        repo.find_overview_runs(started_from=started_from, started_to=started_to),
+    )
+    run_ids = list({run["run_id"] for run in recent + performance})
+    points = await repo.find_overview_points(run_ids)
+    return build_overview(metadata, totals, recent, performance, points)
 
 
 async def _load_scoped_records(
