@@ -76,10 +76,10 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 | :--- | :--- | :--- | :--- | :--- |
 | `/platform` | `platform-overview` | `platform` | `modules/platform/views/PlatformOverviewView.vue` | 展示压测链路、时段性能汇总、最近压测轮次和告警区 |
 | `/` | `runs` | `analytics` | `modules/analytics/features/runs/RunsListView.vue` | 单表分页浏览压测轮次（7 核心列）、多维筛选排序、跨页勾选对比、标注/取消版本基线 |
-| `/runs/:runId` | `run-detail` | `analytics` | `modules/analytics/features/runs/RunDetailView.vue` | 单轮压测报告（精简顶栏 + 4 标签页：概览、全量明细、矩阵与多算法、扩展曲线与拐点） |
+| `/runs/:runId` | `run-detail` | `analytics` | `modules/analytics/features/runs/RunDetailView.vue` | 单轮压测报告（精简顶栏 + 3 标签页：概览、全量明细、趋势分析） |
 | `/runs/:runId/benchmarks/:benchmarkId` | `benchmark-detail` | `analytics` | `modules/analytics/features/runs/BenchmarkDetailView.vue` | 可分享的独立并发档位详情页（支持 `?tab=&node=&trace=` 直链、同场景并发快切、10s 时间轴/3节点均衡、单请求轨迹与 `AcgLifecycleVisualizer.vue` 双层网关 16 点 U 型架构 + 5 泳道微秒时间轴） |
-| `/baselines` | `baselines` | `analytics` | `modules/analytics/features/baselines/BaselineView.vue` | 查看各版本基线归档及跨版本性能演进 |
-| `/compare` | `compare` | `analytics` | `modules/analytics/features/compare/CompareView.vue` | 基准组与 1~3 组目标曲线的叠加对比、快捷预设、KPI 卡片与并发差异表 |
+| `/baselines` | `baselines` | `analytics` | `modules/analytics/features/baselines/BaselineView.vue` | 仅聚焦官方已标注基线版本（`baseline_only=true`），双 Tab 呈现「版本档案」三列矩阵与「跨版本演进」（支持 `SLO 最高并发` 及过 ACG / TTFT / E2E / 成功率趋势，点击直达并发档位详情页） |
+| `/compare` | `compare` | `analytics` | `modules/analytics/features/compare/CompareView.vue` | 两轮压测（基准 A vs 目标 B）全场景多指标对比（支持 `?a=&b=&tab=&scenario=` 直链、形态/SLO 差异提示、按指标汇总总览与逐档双线叠加明细） |
 
 ## 相关文档
 

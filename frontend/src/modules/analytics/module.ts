@@ -18,7 +18,7 @@ export const analyticsModule: PlatformModule = {
         label: '测试轮次',
         to: '/',
         icon: Layers,
-        description: '浏览压测轮次、下钻场景透视矩阵与标注基线',
+        description: '浏览压测轮次、下钻轮次报告与标注基线',
         matchRouteNames: ['runs', 'run-detail', 'benchmark-detail'],
       },
       {
@@ -34,7 +34,7 @@ export const analyticsModule: PlatformModule = {
         label: '轮次对比',
         to: '/compare',
         icon: GitCompareArrows,
-        description: '基准组与目标曲线的并发对齐差值与 Verdict 评估',
+        description: '两轮压测（A vs B）全场景多指标对比与逐档明细',
         matchRouteNames: ['compare'],
       },
     ],
@@ -57,7 +57,7 @@ export const analyticsModule: PlatformModule = {
       meta: {
         moduleId: 'analytics',
         title: '轮次详情',
-        subtitle: '单轮压测 SLO 概览、全量明细、场景矩阵与趋势曲线',
+        subtitle: '单轮压测 SLO 概览、全量明细与趋势分析',
       },
     },
     {
@@ -77,7 +77,7 @@ export const analyticsModule: PlatformModule = {
       meta: {
         moduleId: 'analytics',
         title: '基线版本',
-        subtitle: '单机/集群版本基线归档与跨版本演进',
+        subtitle: '官方单节点 / 3节点集群基线档案与跨版本演进',
       },
     },
     {
@@ -87,7 +87,7 @@ export const analyticsModule: PlatformModule = {
       meta: {
         moduleId: 'analytics',
         title: '轮次对比',
-        subtitle: '基准组与目标曲线并发对齐对比',
+        subtitle: '两轮压测（基准 A vs 目标 B）全场景多指标对比与逐档分析',
       },
     },
   ],

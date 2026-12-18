@@ -354,7 +354,7 @@ const unmarkedCount = computed(() => Math.max(0, stats.value.total_runs - stats.
 function toggleCompareSelection(runId: string) {
   if (selectedRunIds.value.includes(runId)) {
     selectedRunIds.value = selectedRunIds.value.filter((id) => id !== runId)
-  } else if (selectedRunIds.value.length < 4) {
+  } else if (selectedRunIds.value.length < 2) {
     selectedRunIds.value = [...selectedRunIds.value, runId]
   }
 }
@@ -594,7 +594,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
       </div>
 
       <div v-if="selectedRunIds.length === 0" class="text-xs text-[var(--ink-muted)]">
-        勾选 2~4 个轮次可跨页发起对比
+        勾选 2 个轮次可跨页发起对比
       </div>
     </div>
 
@@ -605,7 +605,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
     >
       <div class="flex flex-wrap items-center gap-1.5">
         <span class="font-semibold text-[var(--accent-cobalt)]">
-          已勾选 {{ selectedRunIds.length }}/4 轮：
+          已勾选 {{ selectedRunIds.length }}/2 轮：
         </span>
         <NTag
           v-for="rid in selectedRunIds"
@@ -757,7 +757,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
               <td class="px-2.5 py-2.5 text-center" @click.stop>
                 <NCheckbox
                   :checked="selectedRunIds.includes(run.run_id)"
-                  :disabled="!selectedRunIds.includes(run.run_id) && selectedRunIds.length >= 4"
+                  :disabled="!selectedRunIds.includes(run.run_id) && selectedRunIds.length >= 2"
                   @update:checked="toggleCompareSelection(run.run_id)"
                 />
               </td>

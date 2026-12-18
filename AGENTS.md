@@ -39,7 +39,7 @@
   - **Tailwind v4 + Naive UI 宽度细节**：Naive UI 未分层的 `.n-select { width: 100%; }` 优先级高于 Tailwind v4 `@layer utilities` 的 `w-[...]`，给 `NSelect` / `NInput` 设固定宽度时一律使用内联 `style="width: ..."`。
   - **严禁**通过任何外部网络链接（CDN、Google Fonts、`jsdelivr`、`unpkg` 等）在 HTML / CSS / TS 中加载组件库、字体、图标或脚本；所有依赖均须通过 `pnpm` 锁入 `frontend/package.json` 与 `frontend/pnpm-lock.yaml` 并在构建期全量打包进本地静态产物。
 - **分析看板三级下钻与冷热加载**：
-  - 路由分层：`测试轮次 (/)`（单表分页查 `perf_runs` + Grafana 风格时间窗）→ `轮次详情 (/runs/:runId)`（4 Tab：概览 / 全量明细 / 矩阵与多算法 / 扩展曲线与拐点）→ `并发档位详情 (/runs/:runId/benchmarks/:benchmarkId)`（支持 `?tab=&node=&trace=` 可分享直链、同场景并发快切与双层网关 16 点 U 型架构 + 5 泳道微秒时间轴）。
+  - 路由分层：`测试轮次 (/)`（单表分页查 `perf_runs` + Grafana 风格时间窗）→ `轮次详情 (/runs/:runId)`（3 Tab：概览 / 全量明细 / 趋势分析）→ `并发档位详情 (/runs/:runId/benchmarks/:benchmarkId)`（支持 `?tab=&node=&trace=` 可分享直链、同场景并发快切与双层网关 16 点 U 型架构 + 5 泳道微秒时间轴）。
   - 列表页不加载 `time_buckets`、`by_node` 与单请求明细；仅进入并发档位详情页/抽屉时才按需调用 `/api/v1/benchmarks/detail` 与 `/api/v1/benchmarks/traces`（DuckDB 实时检索服务端 Parquet）。
 - **数据库安全红线（`perf_runs` / `perf_benchmarks`）**：
   - 现有分析接口为**只读**。

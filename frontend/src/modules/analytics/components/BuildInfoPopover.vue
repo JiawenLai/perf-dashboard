@@ -8,9 +8,13 @@ import { formatBuildTime } from '@/shared/utils/format'
 const {
   buildInfo,
   fallbackVersion = '',
+  triggerLabel = '',
+  compact = false,
 } = defineProps<{
   buildInfo?: BuildInfo | null
   fallbackVersion?: string | null
+  triggerLabel?: string
+  compact?: boolean
 }>()
 
 const message = useMessage()
@@ -24,6 +28,9 @@ const productInfoPayload = computed(() => ({
 }))
 
 const displayVersion = computed(() => productInfoPayload.value.version || '—')
+const triggerText = computed(
+  () => triggerLabel || `${productInfoPayload.value.product} ${displayVersion.value}`,
+)
 
 async function copyAllProductInfo() {
   try {
@@ -40,13 +47,20 @@ async function copyAllProductInfo() {
     <template #trigger>
       <button
         type="button"
-        class="group inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 transition-colors hover:border-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt-soft)]"
-        @click="copyAllProductInfo"
+        class="group inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--r-md)] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] transition-colors hover:border-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt-soft)]"
+        :class="compact ? 'px-2 py-0.5' : 'px-2.5 py-1'"
+        @click.stop="copyAllProductInfo"
       >
-        <span class="font-mono-num text-sm font-bold text-[var(--ink-primary)] group-hover:text-[var(--accent-cobalt)]">
-          {{ productInfoPayload.product }} {{ displayVersion }}
+        <span
+          class="font-mono-num font-bold text-[var(--ink-primary)] group-hover:text-[var(--accent-cobalt)]"
+          :class="compact ? 'text-xs' : 'text-sm'"
+        >
+          {{ triggerText }}
         </span>
-        <Copy class="h-3.5 w-3.5 text-[var(--ink-muted)] transition-colors group-hover:text-[var(--accent-cobalt)]" />
+        <Copy
+          class="text-[var(--ink-muted)] transition-colors group-hover:text-[var(--accent-cobalt)]"
+          :class="compact ? 'h-3 w-3' : 'h-3.5 w-3.5'"
+        />
       </button>
     </template>
 

@@ -16,14 +16,11 @@ import {
   BookmarkPlus,
   Gauge,
   GitCompareArrows,
-  Layers,
   List,
   TrendingUp,
 } from 'lucide-vue-next'
 import BaselineMarkModal from '@/modules/analytics/components/BaselineMarkModal.vue'
-import CapacityHeatmapMatrix from '@/modules/analytics/components/CapacityHeatmapMatrix.vue'
 import RunOverviewTable from '@/modules/analytics/components/RunOverviewTable.vue'
-import ScenarioPivotMatrix from '@/modules/analytics/components/ScenarioPivotMatrix.vue'
 import VerdictBanner from '@/modules/analytics/components/VerdictBanner.vue'
 import RecordsTable from '@/modules/analytics/features/explorer/RecordsTable.vue'
 import RunTrendChart from '@/modules/analytics/features/explorer/RunTrendChart.vue'
@@ -41,11 +38,11 @@ const message = useMessage()
 
 const routeRunId = computed(() => String(route.params.runId ?? ''))
 
-type WorkspaceTab = 'overview' | 'table' | 'matrix' | 'trends'
+type WorkspaceTab = 'overview' | 'table' | 'trends'
 
 function parseInitialTab(): WorkspaceTab {
   const q = route.query.view
-  if (q === 'overview' || q === 'table' || q === 'matrix' || q === 'trends') {
+  if (q === 'overview' || q === 'table' || q === 'trends') {
     return q
   }
   return 'overview'
@@ -202,7 +199,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
       :loading="loading"
     />
 
-    <!-- Workspace Tabs (4 crisp tabs; clicking any benchmark navigates to /runs/:runId/benchmarks/:benchmarkId) -->
+    <!-- Workspace Tabs (3 crisp tabs: 结论 / 查数 / 看图) -->
     <NTabs
       :value="activeWorkspace"
       type="line"
@@ -221,16 +218,10 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
           全量明细 ({{ allRecords.length }})
         </span>
       </NTab>
-      <NTab name="matrix">
-        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
-          <Layers class="h-3.5 w-3.5" />
-          矩阵与多算法
-        </span>
-      </NTab>
       <NTab name="trends">
         <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
           <TrendingUp class="h-3.5 w-3.5" />
-          扩展曲线与拐点
+          趋势分析
         </span>
       </NTab>
     </NTabs>
@@ -255,27 +246,13 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
       />
     </div>
 
-    <!-- TAB 3: Capacity Heatmap + Multi-Algorithm Horizontal Comparison -->
-    <div v-else-if="activeWorkspace === 'matrix'" class="space-y-4">
-      <CapacityHeatmapMatrix
-        :records="allRecords"
-        @select="openBenchmarkDetail"
-      />
-      <ScenarioPivotMatrix
-        :records="allRecords"
-        :report-name="reportTitle"
-        @select="openBenchmarkDetail"
-        @compare-series="goCompareWithSeries"
-      />
-    </div>
-
-    <!-- TAB 4: Concurrency Trends, Pareto & Prompt Length Decay -->
+    <!-- TAB 3: Concurrency & Prompt Length Trend Analysis -->
     <div v-else class="space-y-4">
       <RunTrendChart
         :series="response?.series ?? []"
         :records="allRecords"
         single-run-mode
-        title="并发扩展趋势与拐点分析"
+        title="趋势分析"
         @select="openBenchmarkDetail"
       />
     </div>

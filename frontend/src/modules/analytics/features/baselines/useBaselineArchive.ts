@@ -5,7 +5,6 @@ import type { PerfRecord, RunSummary } from '@/modules/analytics/types/analytics
 
 export interface VersionBaselineSlot {
   official: RunSummary | null
-  candidates: RunSummary[]
   prevOfficial: RunSummary | null
 }
 
@@ -13,10 +12,10 @@ export interface VersionArchiveItem {
   version: string
   single: VersionBaselineSlot
   cluster: VersionBaselineSlot
-  completeness: 'complete' | 'partial' | 'empty'
+  completeness: 'complete' | 'partial'
 }
 
-function compareVersionsAsc(a: string, b: string): number {
+export function compareVersionsAsc(a: string, b: string): number {
   const parse = (v: string) =>
     v
       .replace(/^v/i, '')
@@ -43,7 +42,7 @@ function compareVersionsAsc(a: string, b: string): number {
 }
 
 export function useBaselineArchive() {
-  const allRuns = shallowRef<RunSummary[]>([])
+  const baselineRuns = shallowRef<RunSummary[]>([])
   const baselineRecords = shallowRef<PerfRecord[]>([])
   const loading = shallowRef(false)
   const error = shallowRef<string | null>(null)
@@ -53,7 +52,7 @@ export function useBaselineArchive() {
     error.value = null
     try {
       const [runsRes, recRes] = await Promise.all([
-        fetchRuns({ includeStats: true }),
+        fetchRuns({ baselineOnly: true, includeStats: true }),
         fetchRecords({
           ...createDefaultFilters(),
           scope: 'all',
@@ -62,7 +61,7 @@ export function useBaselineArchive() {
           sortOrder: 'asc',
         }),
       ])
-      allRuns.value = runsRes.runs
+      baselineRuns.value = runsRes.runs.filter((r) => r.baseline)
       baselineRecords.value = recRes.records
     } catch (err) {
       error.value = err instanceof Error ? err.message : String(err)
@@ -73,77 +72,53 @@ export function useBaselineArchive() {
 
   const versionArchives = computed<VersionArchiveItem[]>(() => {
     const versionSet = new Set<string>()
-    for (const r of allRuns.value) {
-      if (r.primary_version) versionSet.add(r.primary_version)
-      if (r.primary_version) versionSet.add(r.primary_version)
+    for (const r of baselineRuns.value) {
+      const ver = r.build_info.version || r.primary_version
+      if (ver) versionSet.add(ver)
     }
 
     const sortedAsc = Array.from(versionSet).sort(compareVersionsAsc)
 
-    // First compute raw single/cluster official & candidates per version in ascending order
-    const rawItems = sortedAsc.map((version) => {
-      const runsForVer = allRuns.value.filter(
-        (r) => r.primary_version === version,
-      )
-      const singleRuns = runsForVer.filter((r) => r.deploy_mode === 'single')
-      const clusterRuns = runsForVer.filter((r) => r.deploy_mode === 'cluster')
-
-      const singleOfficial = singleRuns.find((r) => r.baseline) ?? null
-      const clusterOfficial = clusterRuns.find((r) => r.baseline) ?? null
-
-      const singleCandidates = singleRuns.filter((r) => !r.baseline)
-      const clusterCandidates = clusterRuns.filter((r) => !r.baseline)
-
-      const hasSingle = Boolean(singleOfficial)
-      const hasCluster = Boolean(clusterOfficial)
-      const completeness: VersionArchiveItem['completeness'] =
-        hasSingle && hasCluster ? 'complete' : hasSingle || hasCluster ? 'partial' : 'empty'
-
-      return {
-        version,
-        singleOfficial,
-        singleCandidates,
-        clusterOfficial,
-        clusterCandidates,
-        completeness,
-      }
-    })
-
-    // Attach previous version's official baseline for quick comparison
     let prevSingle: RunSummary | null = null
     let prevCluster: RunSummary | null = null
-    const enrichedAsc: VersionArchiveItem[] = rawItems.map((item) => {
+
+    const enrichedAsc: VersionArchiveItem[] = sortedAsc.map((version) => {
+      const runsForVer = baselineRuns.value.filter(
+        (r) => (r.build_info.version || r.primary_version) === version,
+      )
+      const singleOfficial = runsForVer.find((r) => r.deploy_mode === 'single') ?? null
+      const clusterOfficial = runsForVer.find((r) => r.deploy_mode === 'cluster') ?? null
+
       const entry: VersionArchiveItem = {
-        version: item.version,
+        version,
         single: {
-          official: item.singleOfficial,
-          candidates: item.singleCandidates,
+          official: singleOfficial,
           prevOfficial: prevSingle,
         },
         cluster: {
-          official: item.clusterOfficial,
-          candidates: item.clusterCandidates,
+          official: clusterOfficial,
           prevOfficial: prevCluster,
         },
-        completeness: item.completeness,
+        completeness: singleOfficial && clusterOfficial ? 'complete' : 'partial',
       }
-      if (item.singleOfficial) prevSingle = item.singleOfficial
-      if (item.clusterOfficial) prevCluster = item.clusterOfficial
+
+      if (singleOfficial) prevSingle = singleOfficial
+      if (clusterOfficial) prevCluster = clusterOfficial
       return entry
     })
 
-    // Display newest version first in archive cards
+    // Newest baseline version first
     return enrichedAsc.reverse()
   })
 
   const stats = computed(() => {
-    const totalVersions = versionArchives.value.length
-    const archivedVersions = versionArchives.value.filter((v) => v.completeness !== 'empty').length
+    const archivedVersions = versionArchives.value.length
+    const completeVersions = versionArchives.value.filter((v) => v.completeness === 'complete').length
     const singleCount = versionArchives.value.filter((v) => v.single.official !== null).length
     const clusterCount = versionArchives.value.filter((v) => v.cluster.official !== null).length
     return {
-      totalVersions,
       archivedVersions,
+      completeVersions,
       singleCount,
       clusterCount,
     }
@@ -152,7 +127,7 @@ export function useBaselineArchive() {
   refresh()
 
   return {
-    allRuns,
+    baselineRuns,
     baselineRecords,
     versionArchives,
     stats,

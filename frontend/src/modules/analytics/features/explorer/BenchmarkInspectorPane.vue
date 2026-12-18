@@ -382,15 +382,15 @@ const traceAnalysis = computed(() =>
     >
       <NRadioGroup v-model:value="activeTab" size="small" name="benchmark-inspector-tabs">
         <NRadioButton value="overview">
-          总览 &amp; ACG 网关耗时
+          指标总览
         </NRadioButton>
         <NRadioButton value="timeline">
-          {{ isCluster ? '爬坡/稳态时间轴 & 3节点均衡' : '爬坡/稳态时间轴' }}
+          时序分布
         </NRadioButton>
         <NRadioButton value="traces">
           <span class="inline-flex items-center gap-1.5">
             <Activity class="h-3.5 w-3.5" />
-            单请求轨迹
+            请求轨迹
           </span>
         </NRadioButton>
       </NRadioGroup>
@@ -702,7 +702,7 @@ const traceAnalysis = computed(() =>
                 </h4>
               </div>
               <span class="text-[11px] text-[var(--ink-muted)]">
-                点击任意节点可直接跳转单请求 Tab 并自动筛选该节点
+                点击任意节点可直接跳转「请求轨迹」并自动筛选该节点
               </span>
             </div>
             <div class="overflow-x-auto">

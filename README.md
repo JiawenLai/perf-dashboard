@@ -11,7 +11,7 @@
    - 后端提供 `ModuleRegistry`、`EventBus`、`MetricRegistry`、`RunnerAdapter` 插件协议及 `/api/v1/platform/info` 能力发现接口
    - 前端提供可折叠左侧模块化导航 `AppShell`、`PlatformModule` 注册中心、统一 `httpClient` 与通用 SSE 实时流封装（`useEventStream`）
 2. **性能看板与基线分析模块（Analytics — `/`、`/runs/:runId`、`/runs/:runId/benchmarks/:benchmarkId`、`/baselines`、`/compare`）**
-   - **压测轮次总览与轮次详情**：首页单表分页浏览 `perf_runs`（7 核心列 + Grafana 风格时间范围选择器）；进入单轮报告后以 4 个清晰视图展示「概览（各场景 SLO 下最高合规并发）」、「全量明细（未达标整行标红）」、「矩阵与多算法」及「扩展曲线与拐点」，顶栏支持版本悬浮一键复制 5 项产品构建 JSON
+   - **压测轮次总览与轮次详情**：首页单表分页浏览 `perf_runs`（7 核心列 + Grafana 风格时间范围选择器）；进入单轮报告后以 3 个清晰视图展示「概览（各场景 SLO 下最高合规并发）」、「全量明细（未达标整行标红）」及「趋势分析」，顶栏支持版本悬浮一键复制 5 项产品构建 JSON
    - **可分享的独立并发档位详情页**：支持 `?tab=&node=&trace=` URL 直链分享、同场景并发档位快切（`C=100 | 200 | 400 | 600`）；按需加载 ACG 网关两段耗时（`I1-O0` / `O3-I2`）、爬坡/稳态 10s 时间轴与 3 节点负载均衡，以及基于 DuckDB 的单请求轨迹检索与 **ACG 双层网关 16 时间戳 U 型往返架构图 + 5 泳道微秒时间轴 + 公式联动高亮**
    - **版本基线档案与多基线对比**：支持同版本同部署形态基线互斥标注、跨版本演进趋势，以及 1 基准 vs 1~3 目标并发对齐差值、SLO 迁移与综合 Verdict 结论
 

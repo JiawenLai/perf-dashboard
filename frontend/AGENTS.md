@@ -33,8 +33,10 @@
 - `analytics` 模块约定：
   - 页面组织：
     - `features/runs/RunsListView.vue`（`/`）：单表分页浏览 `perf_runs`（7 核心列）、Grafana 风格时间选择器、跨页勾选对比与基线标注。
-    - `features/runs/RunDetailView.vue`（`/runs/:runId`）：精简顶栏（`VerdictBanner.vue`，版本悬浮一键复制 5 项产品构建 JSON）+ 4 个核心 Tab（`概览` `RunOverviewTable.vue`、`全量明细` `RecordsTable.vue`、`矩阵与多算法`、`扩展曲线与拐点`），点击任意工况点跳转独立并发档位详情页。
+    - `features/runs/RunDetailView.vue`（`/runs/:runId`）：精简顶栏（`VerdictBanner.vue`，复用 `BuildInfoPopover.vue` 版本悬浮一键复制 5 项产品构建 JSON）+ 3 个核心 Tab（`概览` `RunOverviewTable.vue`、`全量明细` `RecordsTable.vue`、`趋势分析` `RunTrendChart.vue`），点击任意工况点跳转独立并发档位详情页。
     - `features/runs/BenchmarkDetailView.vue`（`/runs/:runId/benchmarks/:benchmarkId`）：可分享独立详情页，支持 `?tab=overview|timeline|traces&node=...&trace=...` URL 双向同步、同场景并发快切（`C=100|200|400|600`）与 `router_config` 算法去重展示。
-  - 按需冷热加载：列表/矩阵/对比数据默认不含 `time_buckets`、`by_node` 与全量单请求，仅在独立并发档位详情页（`BenchmarkDetailView.vue` + `BenchmarkInspectorPane.vue`）及跨轮抽屉（`RecordDetailDrawer.vue`）按需调用 `/api/v1/benchmarks/detail` 与 `/api/v1/benchmarks/traces`（内置递增请求序号防异步竞态；界面统一称「单请求轨迹」，不暴露底层存储格式术语）。
+    - `features/baselines/BaselineView.vue`（`/baselines`）：仅聚焦已标注的官方基线版本（`baseline_only=true`），采用双 Tab（`版本档案` 紧凑三列矩阵 + `跨版本演进` 联动筛选图表与明细，支持 `SLO 最高并发` 及过 ACG / TTFT / E2E / 成功率演进，点击行直达并发档位详情页，并支持 `?tab=archive|evolution` 直链）。
+    - `features/compare/CompareView.vue`（`/compare`）：以「基准 A vs 目标 B」两轮对比为主线（按需仅拉两轮工况点，支持 `?a=&b=&tab=&scenario=` 可分享直链、部署形态/SLO 阈值差异提醒），双 Tab 呈现「结论总览」（多指标独立 ±5% / ±0.1pp 阈值着色与按指标汇总）与「逐档明细」（双线叠加曲线 + 逐并发表 + A/B 独立并发档位详情直链）。
+  - 按需冷热加载：列表/对比数据默认不含 `time_buckets`、`by_node` 与全量单请求，仅在独立并发档位详情页（`BenchmarkDetailView.vue` + `BenchmarkInspectorPane.vue`）按需调用 `/api/v1/benchmarks/detail` 与 `/api/v1/benchmarks/traces`（内置递增请求序号防异步竞态；界面统一称「单请求轨迹」，不暴露底层存储格式术语）。
   - 双层网关 16 时间戳全景可视化：ACG 16 个微秒级 Unix 时间戳统一在 `utils/acgLifecycle.ts` 内用 `BigInt` 计算差值（附带完整 16 节点元信息 `ACG_NODE_META` 与公式关联节点），由纯响应式 SVG 组件 `components/AcgLifecycleVisualizer.vue` 渲染「U 型往返架构图（自动区分外/内层整包缓冲 vs 流式透传）+ 5 泳道微秒时间轴 + 公式卡片点击联动高亮 + 16 点对照表」，全部配色由主题 CSS 变量驱动（零外链、零紫色）。
 - 完成前端改动前，运行 `pnpm typecheck` 和 `pnpm build` 校验。
