@@ -24,6 +24,8 @@ from app.modules.analytics.schemas import (
     SetRunBaselineRequest,
     SetRunBaselineResponse,
     TraceListResponse,
+    VersionCatalog,
+    VersionCounts,
 )
 from app.modules.analytics.service import (
     build_benchmark_detail_response,
@@ -47,8 +49,50 @@ RepoDep = Annotated[PerfRepository, Depends(get_perf_repository)]
 EventBusDep = Annotated[EventBus, Depends(get_event_bus)]
 
 
+async def resolve_version(
+    repo: RepoDep,
+    version: Annotated[str | None, Query(min_length=1)] = None,
+) -> str:
+    if version is not None:
+        return version
+    versions = await repo.list_versions()
+    if not versions:
+        raise HTTPException(status_code=404, detail="暂无带版本的压测轮次")
+    return versions[0]
+
+
+VersionDep = Annotated[str, Depends(resolve_version)]
+
+
+@router.get("/versions", response_model=VersionCatalog)
+async def get_versions(
+    repo: RepoDep,
+    run_id: Annotated[str | None, Query()] = None,
+) -> VersionCatalog:
+    run = await repo.find_run_by_id(run_id) if run_id else None
+    return VersionCatalog(
+        versions=await repo.list_versions(),
+        run_version=parse_build_info(run.get("build_info")).version if run else None,
+    )
+
+
+@router.get("/versions/counts", response_model=VersionCounts)
+async def get_version_counts(repo: RepoDep, version: VersionDep) -> VersionCounts:
+    run_ids = await repo.version_run_ids(version)
+    return VersionCounts(runs=len(run_ids), benchmarks=await repo.count_points(run_ids))
+
+
+async def check_benchmark_version(repo: PerfRepository, point: dict | None, version: str) -> None:
+    if point is None:
+        return
+    run = await repo.find_run_by_id(point["run_id"])
+    if not run or parse_build_info(run.get("build_info")).version != version:
+        raise HTTPException(status_code=404, detail="当前版本下找不到该压测点")
+
+
 @router.get("/analytics/overview", response_model=OverviewResponse)
 async def get_overview(
+    version: VersionDep,
     repo: RepoDep,
     started_from: Annotated[datetime | None, Query()] = None,
     started_to: Annotated[datetime | None, Query()] = None,
@@ -59,10 +103,10 @@ async def get_overview(
         if left > right:
             raise HTTPException(status_code=422, detail="开始时间不能晚于结束时间")
     metadata, totals, recent, performance = await asyncio.gather(
-        repo.get_runs_metadata(),
-        repo.get_benchmark_totals(),
-        repo.find_overview_runs(limit=5),
-        repo.find_overview_runs(started_from=started_from, started_to=started_to),
+        repo.get_runs_metadata(version),
+        repo.get_benchmark_totals(version),
+        repo.find_overview_runs(version, limit=5),
+        repo.find_overview_runs(version, started_from=started_from, started_to=started_to),
     )
     run_ids = list({run["run_id"] for run in recent + performance})
     points = await repo.find_overview_points(run_ids)
@@ -72,12 +116,14 @@ async def get_overview(
 async def _load_scoped_records(
     repo: PerfRepository,
     scope: DataScope,
+    version: str,
     *,
+    evolution: bool = False,
     run_ids: list[str] | None = None,
     sort_by: str = "concurrency",
     sort_order: str = "asc",
 ):
-    runs = await repo.find_runs_for_scope(scope)
+    runs = await repo.find_runs_for_scope(scope, version, evolution=evolution)
     run_map = {str(r["run_id"]): r for r in runs if r.get("run_id")}
     allowed_run_ids = set(run_map.keys())
     if run_ids:
@@ -104,20 +150,27 @@ async def _load_scoped_records(
 
 @router.get("/filters", response_model=FilterFacetsResponse)
 async def get_filter_facets(
+    version: VersionDep,
     repo: RepoDep,
     scope: Annotated[DataScope, Query()] = DataScope.ALL,
 ) -> FilterFacetsResponse:
-    scope_counts = await repo.get_scope_counts()
-    _, records = await _load_scoped_records(repo, scope)
+    scope_counts = await repo.get_scope_counts(version)
+    _, records = await _load_scoped_records(repo, scope, version)
     return build_facets_response(scope, scope_counts, records)
+
+
+@router.get("/baselines/evolution", response_model=RecordsResponse)
+async def get_baseline_evolution(repo: RepoDep, version: VersionDep) -> RecordsResponse:
+    _, records = await _load_scoped_records(repo, DataScope.ALL, version, evolution=True)
+    return build_records_response(DataScope.ALL, records)
 
 
 @router.get("/records", response_model=RecordsResponse)
 async def query_records(
+    version: VersionDep,
     repo: RepoDep,
     scope: Annotated[DataScope, Query()] = DataScope.ALL,
     baseline: Annotated[bool | None, Query()] = None,
-    version: Annotated[list[str] | None, Query()] = None,
     access_path: Annotated[list[str] | None, Query()] = None,
     router_type: Annotated[list[str] | None, Query()] = None,
     router_algorithm: Annotated[list[str] | None, Query()] = None,
@@ -142,6 +195,7 @@ async def query_records(
     _, records = await _load_scoped_records(
         repo,
         scope,
+        version,
         run_ids=run_id,
         sort_by=sort_by,
         sort_order=sort_order,
@@ -149,7 +203,6 @@ async def query_records(
     filtered = filter_records(
         records,
         baseline=baseline,
-        versions=version,
         access_paths=access_path,
         router_types=router_type,
         router_algorithms=router_algorithm,
@@ -174,6 +227,7 @@ async def query_records(
 
 @router.get("/benchmarks/detail", response_model=BenchmarkDetailResponse)
 async def get_benchmark_detail(
+    version: VersionDep,
     repo: RepoDep,
     benchmark_id: Annotated[str | None, Query()] = None,
     run_id: Annotated[str | None, Query()] = None,
@@ -191,6 +245,7 @@ async def get_benchmark_detail(
         testcase_id=testcase_id,
         concurrency=concurrency,
     )
+    await check_benchmark_version(repo, bm_doc, version)
     settings = get_settings()
     return build_benchmark_detail_response(
         bm_doc,
@@ -201,6 +256,7 @@ async def get_benchmark_detail(
 
 @router.get("/benchmarks/traces", response_model=TraceListResponse)
 async def list_benchmark_traces(
+    version: VersionDep,
     repo: RepoDep,
     benchmark_id: Annotated[str | None, Query()] = None,
     run_id: Annotated[str | None, Query()] = None,
@@ -228,6 +284,7 @@ async def list_benchmark_traces(
         testcase_id=testcase_id,
         concurrency=concurrency,
     )
+    await check_benchmark_version(repo, bm_doc, version)
     if bm_doc is None:
         raise HTTPException(status_code=404, detail="Benchmark point not found.")
 
@@ -281,11 +338,11 @@ async def list_benchmark_traces(
 
 @router.get("/runs", response_model=RunListResponse)
 async def list_runs(
+    version: VersionDep,
     repo: RepoDep,
     baseline_only: Annotated[bool, Query()] = False,
     baseline: Annotated[bool | None, Query()] = None,
     deploy_mode: Annotated[str | None, Query()] = None,
-    version: Annotated[str | None, Query()] = None,
     test_mode: Annotated[str | None, Query()] = None,
     q: Annotated[str | None, Query()] = None,
     started_from: Annotated[datetime | None, Query()] = None,
@@ -314,7 +371,7 @@ async def list_runs(
         page=page,
         page_size=page_size,
     )
-    meta = await repo.get_runs_metadata()
+    meta = await repo.get_runs_metadata(version)
 
     records = []
     if should_include_stats and run_docs:
@@ -350,6 +407,7 @@ async def set_run_baseline(
     payload: SetRunBaselineRequest,
     repo: RepoDep,
     event_bus: EventBusDep,
+    version: VersionDep,
 ) -> SetRunBaselineResponse:
     run_doc = await repo.find_run_by_id(run_id)
     if run_doc is None:
@@ -364,6 +422,9 @@ async def set_run_baseline(
             status_code=422,
             detail="该轮次缺少 build_info.version，无法标注为版本基线。",
         )
+
+    if current_version != version:
+        raise HTTPException(status_code=404, detail="当前版本下找不到该轮次")
 
     replaced_run_ids: list[str] = []
     replaced_count = 0
@@ -405,10 +466,11 @@ async def set_run_baseline(
 
 @router.get("/series", response_model=SeriesListResponse)
 async def list_series(
+    version: VersionDep,
     repo: RepoDep,
     baseline_only: Annotated[bool, Query()] = False,
 ) -> SeriesListResponse:
-    _, records = await _load_scoped_records(repo, DataScope.ALL)
+    _, records = await _load_scoped_records(repo, DataScope.ALL, version)
     all_series = build_series_list(records)
     presets = build_compare_presets(all_series)
     filtered = [s for s in all_series if s.baseline] if baseline_only else all_series
@@ -418,7 +480,9 @@ async def list_series(
 @router.post("/compare", response_model=CompareResponse)
 async def compare_baselines(
     payload: CompareRequest,
+    version: VersionDep,
     repo: RepoDep,
+    base_version: Annotated[str | None, Query(min_length=1)] = None,
 ) -> CompareResponse:
     requested_keys = [payload.baseline_key, *payload.target_keys]
     dedup_keys: list[str] = []
@@ -431,8 +495,13 @@ async def compare_baselines(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    run_docs = await repo.find_all_runs()
-    run_map = {str(r["run_id"]): r for r in run_docs if r.get("run_id")}
+    run_map = {}
+    for index, (run_id, _) in enumerate(pairs):
+        expected = (base_version or version) if index == 0 else version
+        run = await repo.find_run_by_id(run_id)
+        if not run or parse_build_info(run.get("build_info")).version != expected:
+            raise HTTPException(status_code=404, detail="对比轮次与所选版本不匹配")
+        run_map[run_id] = run
     bm_docs = await repo.find_benchmarks_by_series_pairs(pairs)
     settings = get_settings()
     records = [

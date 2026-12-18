@@ -14,7 +14,7 @@ import FlowMotionSwitch from '@/modules/analytics/components/FlowMotionSwitch.vu
 import GatewayFlow from './GatewayFlow.vue'
 import OverviewMetrics from './OverviewMetrics.vue'
 
-const { platformInfo } = usePlatformStore()
+const { platformInfo, currentVersion } = usePlatformStore()
 const router = useRouter()
 const range = shallowRef(resolvePresetRange('now-7d'))
 const data = shallowRef<OverviewResponse>()
@@ -27,12 +27,12 @@ const summary = computed(() => pending.value || error.value ? undefined : data.v
 
 const totals = computed(() => {
   if (!data.value) return []
-  const { stats, benchmarks, requests, traces, test_modes, baseline_versions } = data.value
+  const { stats, benchmarks, requests, traces, test_modes } = data.value
   return [
     { icon: Layers, name: '累计测试轮次', value: stats.total_runs, note: `单机 ${stats.single_count} · 集群 ${stats.cluster_count}`, to: '/' },
     { icon: Target, name: '累计压测工况', value: benchmarks, note: `覆盖 ${test_modes} 种压测模式`, to: '/' },
     { icon: Activity, name: '累计压测请求', value: requests, note: `${traces.toLocaleString()} 条单请求轨迹`, to: '/' },
-    { icon: BookmarkCheck, name: '基线版本', value: baseline_versions, note: `${stats.baseline_count} 个基线轮次`, to: '/baselines' },
+    { icon: BookmarkCheck, name: '基线轮次', value: stats.baseline_count, note: stats.baseline_count ? '查看版本基线' : '当前版本暂无基线', to: '/baselines' },
   ]
 })
 const recent = computed(() => (data.value?.recent ?? []).map(run => {
@@ -45,7 +45,7 @@ const recent = computed(() => (data.value?.recent ?? []).map(run => {
 }))
 
 function runRoute(run: OverviewRun) {
-  return { name: 'run-detail', params: { runId: run.run_id } }
+  return { name: 'run-detail', params: { runId: run.run_id }, query: { version: currentVersion.value } }
 }
 
 function openRun(event: MouseEvent, run: OverviewRun) {
@@ -54,7 +54,9 @@ function openRun(event: MouseEvent, run: OverviewRun) {
   void router.push(runRoute(run))
 }
 
-watch([platformInfo, range, retry], async (_, __, onCleanup) => {
+watch(currentVersion, () => { data.value = undefined })
+
+watch([currentVersion, platformInfo, range, retry], async (_, __, onCleanup) => {
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   pending.value = true
@@ -85,7 +87,7 @@ onBeforeUnmount(() => {
     </NAlert>
     <NSkeleton v-if="!data && pending" height="64px" />
     <div v-else-if="data" class="grid grid-cols-2 gap-y-3 sm:grid-cols-4 sm:divide-x sm:divide-[var(--border-hairline)]">
-      <RouterLink v-for="item in totals" :key="item.name" :to="item.to"
+      <RouterLink v-for="item in totals" :key="item.name" :to="{ path: item.to, query: { version: currentVersion } }"
         class="flex items-center gap-3 px-2 text-xs text-[var(--ink-secondary)] hover:text-[var(--accent-cobalt)] xl:px-5">
         <component :is="item.icon" class="hidden size-5 text-[var(--accent-teal)] md:block" />
         <div>
@@ -125,7 +127,7 @@ onBeforeUnmount(() => {
       <section class="bench-panel min-w-0 overflow-hidden">
         <div class="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
           <h2 class="text-sm font-semibold">最近压测轮次</h2>
-          <RouterLink to="/" class="link">查看全部 <ArrowUpRight /></RouterLink>
+          <RouterLink :to="{ path: '/', query: { version: currentVersion } }" class="link">查看全部 <ArrowUpRight /></RouterLink>
         </div>
         <NSkeleton v-if="!data && pending" height="156px" />
         <div v-else-if="recent.length" class="overflow-x-auto">

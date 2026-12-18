@@ -1,5 +1,5 @@
 import { readonly, shallowRef } from 'vue'
-import { fetchHealth, fetchPlatformInfo } from '@/core/api/platformApi'
+import { fetchHealth, fetchPlatformInfo, fetchVersions } from '@/core/api/platformApi'
 import type { HealthResponse, PlatformInfoResponse } from '@/shared/types/platform'
 
 export type ThemeMode = 'light' | 'dark'
@@ -93,6 +93,10 @@ function toggleTheme(): void {
 
 export function usePlatformStore() {
   return {
+    versions: readonly(versions),
+    currentVersion: readonly(currentVersion),
+    versionError: readonly(versionError),
+    versionReady: readonly(versionReady),
     health: readonly(health),
     platformInfo: readonly(platformInfo),
     loading: readonly(loading),
@@ -104,4 +108,35 @@ export function usePlatformStore() {
     setTheme,
     toggleTheme,
   }
+}
+
+// The URL owns the selection. A fresh visit without a version uses the most recent run.
+const versions = shallowRef<string[]>([])
+const currentVersion = shallowRef('')
+const versionError = shallowRef('')
+const versionReady = shallowRef(false)
+let scopeController = new AbortController()
+
+export async function loadVersions(runId?: string) {
+  try {
+    const result = await fetchVersions(runId)
+    versions.value = result.versions
+    versionError.value = ''
+    return result.run_version ?? versions.value[0]
+  } catch (err) {
+    versionError.value = err instanceof Error ? err.message : '版本加载失败'
+  } finally {
+    versionReady.value = true
+  }
+}
+
+export function selectVersion(version: string) {
+  if (version === currentVersion.value) return
+  scopeController.abort()
+  scopeController = new AbortController()
+  currentVersion.value = version
+}
+
+export function versionSignal() {
+  return scopeController.signal
 }

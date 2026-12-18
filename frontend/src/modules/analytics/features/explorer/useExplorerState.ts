@@ -11,7 +11,6 @@ export function createDefaultFilters(): ExplorerFilterState {
     scope: 'all',
     baseline: 'all',
     runIds: [],
-    versions: [],
     accessPaths: [],
     routerTypes: [],
     routerAlgorithms: [],
@@ -53,6 +52,7 @@ export function useExplorerState(initialRunId?: string) {
     try {
       const res = await fetchRuns({ includeStats: false })
       runs.value = res.runs
+      runsLoaded.value = true
       if (initialRunId && res.runs.some((r) => r.run_id === initialRunId)) {
         selectedRunId.value = initialRunId
       } else if (res.runs.length > 0 && !selectedRunId.value) {
@@ -62,7 +62,6 @@ export function useExplorerState(initialRunId?: string) {
       error.value = err instanceof Error ? err.message : String(err)
     } finally {
       loadingRuns.value = false
-      runsLoaded.value = true
     }
   }
 
@@ -86,6 +85,7 @@ export function useExplorerState(initialRunId?: string) {
     queryKey,
     (key, _prev, onCleanup) => {
       if (!key) return
+      response.value = null
       const controller = new AbortController()
       let active = true
       loading.value = true
@@ -96,7 +96,12 @@ export function useExplorerState(initialRunId?: string) {
 
       fetchRecords(filters, controller.signal)
         .then((data) => {
-          if (active) response.value = data
+          if (!active) return
+          if (!selectedRun.value && data.total === 0) {
+            error.value = '当前版本下未找到该轮次，请选择其他轮次或检查链接。'
+            return
+          }
+          response.value = data
         })
         .catch((err) => {
           if (active && !(err instanceof DOMException && err.name === 'AbortError')) {

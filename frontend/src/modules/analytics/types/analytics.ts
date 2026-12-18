@@ -231,7 +231,6 @@ export interface ExplorerFilterState {
   scope: DataScope
   baseline: 'all' | 'true' | 'false'
   runIds: string[]
-  versions: string[]
   accessPaths: string[]
   routerTypes: string[]
   routerAlgorithms: string[]

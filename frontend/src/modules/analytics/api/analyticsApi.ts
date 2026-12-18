@@ -1,4 +1,5 @@
 import { requestJson } from '@/core/api/httpClient'
+import { usePlatformStore, versionSignal } from '@/core/state/platformStore'
 import type {
   BenchmarkDetailResponse,
   CompareResponse,
@@ -13,6 +14,19 @@ import type {
   TraceListResponse,
 } from '@/modules/analytics/types/analytics'
 
+function requestScoped<T>(path: string, init: RequestInit = {}, version?: string | null) {
+  const selected = version ?? usePlatformStore().currentVersion.value
+  if (!selected) throw new Error('请先选择压测版本')
+  const query = new URLSearchParams({ version: selected })
+  const scope = versionSignal()
+  const signal = init.signal && AbortSignal.any ? AbortSignal.any([scope, init.signal]) : init.signal ?? scope
+  return requestJson<T>(path + (path.includes('?') ? '&' : '?') + query, { ...init, signal })
+}
+
+export function fetchBaselineEvolution(signal?: AbortSignal) {
+  return requestScoped<RecordsResponse>('/baselines/evolution', { signal })
+}
+
 export function fetchOverview(
   range: { from: string | null; to: string | null },
   signal?: AbortSignal,
@@ -20,7 +34,7 @@ export function fetchOverview(
   const params = new URLSearchParams()
   if (range.from) params.set('started_from', range.from)
   if (range.to) params.set('started_to', range.to)
-  return requestJson<OverviewResponse>(`/analytics/overview?${params.toString()}`, { signal })
+  return requestScoped<OverviewResponse>(`/analytics/overview?${params.toString()}`, { signal })
 }
 
 export function fetchFilterFacets(
@@ -28,12 +42,13 @@ export function fetchFilterFacets(
   signal?: AbortSignal,
 ): Promise<FilterFacetsResponse> {
   const params = new URLSearchParams({ scope })
-  return requestJson<FilterFacetsResponse>(`/filters?${params.toString()}`, { signal })
+  return requestScoped<FilterFacetsResponse>(`/filters?${params.toString()}`, { signal })
 }
 
 export function fetchRecords(
   filters: ExplorerFilterState,
   signal?: AbortSignal,
+  version?: string,
 ): Promise<RecordsResponse> {
   const params = new URLSearchParams()
   params.set('scope', filters.scope)
@@ -45,7 +60,6 @@ export function fetchRecords(
   if (filters.hasErrors !== 'all') params.set('has_errors', filters.hasErrors)
 
   for (const v of filters.runIds) params.append('run_id', v)
-  for (const v of filters.versions) params.append('version', v)
   for (const v of filters.accessPaths) params.append('access_path', v)
   for (const v of filters.routerTypes) params.append('router_type', v)
   for (const v of filters.routerAlgorithms) params.append('router_algorithm', v)
@@ -65,7 +79,7 @@ export function fetchRecords(
   }
   if (filters.keyword.trim()) params.set('q', filters.keyword.trim())
 
-  return requestJson<RecordsResponse>(`/records?${params.toString()}`, { signal })
+  return requestScoped<RecordsResponse>(`/records?${params.toString()}`, { signal }, version)
 }
 
 export function fetchBenchmarkDetail(
@@ -73,7 +87,7 @@ export function fetchBenchmarkDetail(
   signal?: AbortSignal,
 ): Promise<BenchmarkDetailResponse> {
   const qs = new URLSearchParams({ benchmark_id: benchmarkId })
-  return requestJson<BenchmarkDetailResponse>(`/benchmarks/detail?${qs.toString()}`, { signal })
+  return requestScoped<BenchmarkDetailResponse>(`/benchmarks/detail?${qs.toString()}`, { signal })
 }
 
 export function fetchBenchmarkTraces(
@@ -103,7 +117,7 @@ export function fetchBenchmarkTraces(
   if (params.minTtftMs !== null && params.minTtftMs !== undefined) {
     qs.set('min_ttft_ms', String(params.minTtftMs))
   }
-  return requestJson<TraceListResponse>(`/benchmarks/traces?${qs.toString()}`, { signal })
+  return requestScoped<TraceListResponse>(`/benchmarks/traces?${qs.toString()}`, { signal })
 }
 
 export type RunsSortField = 'started_at' | 'build_time' | 'version' | 'duration_s'
@@ -135,7 +149,6 @@ export function fetchRuns(
     params.set('baseline', String(opts.baseline))
   }
   if (opts.deployMode) params.set('deploy_mode', opts.deployMode)
-  if (opts.version) params.set('version', opts.version)
   if (opts.testMode) params.set('test_mode', opts.testMode)
   if (opts.q && opts.q.trim()) params.set('q', opts.q.trim())
   if (opts.startedFrom) params.set('started_from', opts.startedFrom)
@@ -147,14 +160,14 @@ export function fetchRuns(
   if (opts.includeStats !== undefined) params.set('include_stats', String(opts.includeStats))
 
   const qs = params.toString()
-  return requestJson<RunListResponse>(`/runs${qs ? `?${qs}` : ''}`, { signal })
+  return requestScoped<RunListResponse>(`/runs${qs ? `?${qs}` : ''}`, { signal }, opts.version)
 }
 
 export function setRunBaseline(
   runId: string,
   payload: { baseline: boolean; replace_existing?: boolean },
 ): Promise<SetRunBaselineResponse> {
-  return requestJson<SetRunBaselineResponse>(`/runs/${encodeURIComponent(runId)}/baseline`, {
+  return requestScoped<SetRunBaselineResponse>(`/runs/${encodeURIComponent(runId)}/baseline`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -162,7 +175,7 @@ export function setRunBaseline(
 }
 
 export function fetchSeriesList(signal?: AbortSignal): Promise<SeriesListResponse> {
-  return requestJson<SeriesListResponse>('/series', { signal })
+  return requestScoped<SeriesListResponse>('/series', { signal })
 }
 
 export function runBaselineCompare(
@@ -170,7 +183,7 @@ export function runBaselineCompare(
   targetKeys: string[],
   signal?: AbortSignal,
 ): Promise<CompareResponse> {
-  return requestJson<CompareResponse>('/compare', {
+  return requestScoped<CompareResponse>('/compare', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
