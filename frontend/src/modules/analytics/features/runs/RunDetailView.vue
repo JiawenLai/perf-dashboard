@@ -1,267 +1,266 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  NAlert,
-  NButton,
-  NSelect,
-  NTab,
-  NTabs,
-  type SelectOption,
-  useMessage,
-} from 'naive-ui'
-import {
-  ArrowLeft,
-  BookmarkCheck,
-  BookmarkPlus,
-  Gauge,
-  GitCompareArrows,
-  List,
-  TrendingUp,
-} from 'lucide-vue-next'
+import { NAlert, NButton, NDrawer, NDrawerContent, NEmpty, NSkeleton, NTag, useMessage } from 'naive-ui'
+import { ArrowLeft, BookmarkPlus, BookmarkX, Copy, GitCompareArrows } from 'lucide-vue-next'
 import BaselineMarkModal from '@/modules/analytics/components/BaselineMarkModal.vue'
 import RunOverviewTable from '@/modules/analytics/components/RunOverviewTable.vue'
 import VerdictBanner from '@/modules/analytics/components/VerdictBanner.vue'
 import RecordsTable from '@/modules/analytics/features/explorer/RecordsTable.vue'
-import RunTrendChart from '@/modules/analytics/features/explorer/RunTrendChart.vue'
 import { useExplorerState } from '@/modules/analytics/features/explorer/useExplorerState'
 import type { PerfRecord, SetRunBaselineResponse } from '@/modules/analytics/types/analytics'
-import {
-  formatDeployModeCn,
-  formatRunTopologyCn,
-  formatTestModeCn,
-} from '@/modules/analytics/utils/scenario'
+import { formatRunTopologyCn } from '@/modules/analytics/utils/scenario'
+import { benchmarkRoute } from '@/modules/analytics/utils/runReport'
+import { formatDateTime, formatDuration } from '@/shared/utils/format'
+import { modeName } from './runPresentation'
 
+const RunTrendChart = defineAsyncComponent(() => import('../explorer/RunTrendChart.vue'))
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
-
 const routeRunId = computed(() => String(route.params.runId ?? ''))
-
-type WorkspaceTab = 'overview' | 'table' | 'trends'
-
-function parseInitialTab(): WorkspaceTab {
-  const q = route.query.view
-  if (q === 'overview' || q === 'table' || q === 'trends') {
-    return q
-  }
-  return 'overview'
-}
-
-const activeWorkspace = shallowRef<WorkspaceTab>(parseInitialTab())
-
 const {
   runs,
-  selectedRun,
+  selectedRun: run,
   response,
   loading,
+  loadingRuns,
   error,
   selectRun,
-  refreshRuns,
+  applyBaselineUpdate,
 } = useExplorerState(routeRunId.value)
-
-watch(routeRunId, (nextId) => {
-  if (nextId) selectRun(nextId)
-})
-
-function switchWorkspace(tab: WorkspaceTab) {
-  activeWorkspace.value = tab
-  router.replace({
-    query: {
-      ...route.query,
-      view: tab === 'overview' ? undefined : tab,
-    },
-  })
-}
-
-const showBaselineModal = shallowRef(false)
-const allRecords = computed(() => response.value?.records ?? [])
-
-// Quick Run Switcher options (from single-table perf_runs list)
-const runSwitcherOptions = computed<SelectOption[]>(() =>
-  runs.value.map((r) => {
-    const topo = formatDeployModeCn(r.deploy_mode)
-    const mode = formatTestModeCn(r.test_mode)
-    const baseTag = r.baseline ? ' [基线]' : ''
-    return {
-      value: r.run_id,
-      label: `${r.primary_version ?? '-'} · ${topo} · ${mode}${baseTag} (${r.run_id})`,
-    }
-  }),
+const records = computed(() => response.value?.records ?? [])
+const title = computed(() =>
+  run.value ? formatRunTopologyCn(run.value) + ' · ' + modeName(run.value.test_mode) : '',
 )
-
-function onSwitchRun(nextRunId: string) {
-  if (!nextRunId || nextRunId === routeRunId.value) return
-  router.push({
-    name: 'run-detail',
-    params: { runId: nextRunId },
-    query: activeWorkspace.value === 'overview' ? undefined : { view: activeWorkspace.value },
-  })
-}
-
-const reportTitle = computed(() => {
-  if (!selectedRun.value) return routeRunId.value
-  const r = selectedRun.value
-  return `${r.primary_version ?? ''} · ${formatRunTopologyCn(r)}压测报告`.trim()
+const showBaselineModal = shallowRef(false)
+const table = shallowRef<InstanceType<typeof RecordsTable>>()
+const details = shallowRef<HTMLElement>()
+const expanded = computed(() => route.query.view === 'trends')
+watch(routeRunId, (id) => {
+  showBaselineModal.value = false
+  if (id) selectRun(id)
 })
 
-function goBackToList() {
-  router.push({ name: 'runs' })
+async function showRecords(path?: string, spec?: string) {
+  table.value?.showRecords(path, spec)
+  await nextTick()
+  details.value?.focus({ preventScroll: true })
+  details.value?.scrollIntoView({ block: 'start' })
 }
+watch([() => route.query.view, details], ([view, section]) => {
+  if (view === 'table' && section) showRecords()
+})
 
-function goCompareThisRun() {
-  router.push({ name: 'compare', query: { runs: routeRunId.value } })
+function showAdvanced(show: boolean) {
+  router.replace({ query: { ...route.query, view: show ? 'trends' : undefined } })
 }
-
-function goCompareWithSeries(seriesKey: string) {
-  router.push({ name: 'compare', query: { baseline: seriesKey } })
+function openBenchmarkDetail(r: PerfRecord) {
+  router.push(benchmarkRoute(r))
 }
-
-function openBenchmarkDetail(rec: PerfRecord) {
-  router.push({
-    name: 'benchmark-detail',
-    params: { runId: rec.run_id, benchmarkId: rec.benchmark_id },
-  })
+function compare(series?: string) {
+  const selection = series ? { baseline: series } : { a: routeRunId.value }
+  router.push({ name: 'compare', query: { version: route.query.version, ...selection } })
 }
-
-async function onBaselineUpdated(res: SetRunBaselineResponse) {
-  showBaselineModal.value = false
-  const topo = res.deploy_mode === 'cluster' ? '3节点集群' : '单节点'
-  if (res.baseline) {
-    const replacedText =
-      res.replaced_run_ids.length > 0
-        ? `（已自动替换原基线：${res.replaced_run_ids.join(', ')}）`
-        : ''
-    message.success(`已将本轮标注为 ${res.version} ${topo}基线${replacedText}`, { duration: 4500 })
-  } else {
-    message.info('已取消本轮的基线标记', { duration: 3500 })
+async function copy(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success(label + '已复制')
+  } catch {
+    message.warning('无法访问剪贴板，请检查浏览器权限')
   }
-  await refreshRuns()
+}
+function onBaselineUpdated(res: SetRunBaselineResponse) {
+  showBaselineModal.value = false
+  message.success(res.baseline ? '本轮已设为基线' : '已取消基线')
+  applyBaselineUpdate(res)
 }
 </script>
 
 <template>
-  <div class="space-y-3.5">
-    <!-- Minimal Action Bar: Back + Run Switcher + Baseline / Compare -->
-    <div class="flex flex-wrap items-center justify-between gap-2.5">
-      <div class="flex flex-wrap items-center gap-2">
-        <NButton size="small" secondary @click="goBackToList">
-          <template #icon>
-            <ArrowLeft class="h-3.5 w-3.5" />
-          </template>
-          返回列表
-        </NButton>
-
-        <NSelect
-          :value="routeRunId"
-          :options="runSwitcherOptions"
+  <div class="report">
+    <header class="top">
+      <div class="heading">
+        <NButton
+          quaternary
           size="small"
-          filterable
-          placeholder="快速切换压测轮次…"
-          style="width: 360px; max-width: 72vw"
-          class="font-mono-num"
-          @update:value="onSwitchRun"
+          title="返回测试轮次"
+          aria-label="返回测试轮次"
+          @click="router.push({ name: 'runs', query: { version: route.query.version } })"
+        >
+          <template #icon><ArrowLeft :size="18" /></template>
+        </NButton>
+        <template v-if="run">
+          <h1>{{ title }}</h1>
+          <NButton
+            size="small"
+            quaternary
+            class="run-id"
+            aria-label="复制轮次 ID"
+            :title="'复制轮次 ID · ' + run.run_id"
+            @click="copy(run.run_id, '轮次 ID')"
+          >
+            <span class="font-mono-num">{{ run.run_id }}</span>
+            <Copy :size="13" class="ml-1.5" />
+          </NButton>
+          <NTag v-if="run.baseline" size="small" :bordered="false" type="warning">基线</NTag>
+        </template>
+      </div>
+      <div class="actions" v-if="run">
+        <NButton size="small" @click="showBaselineModal = true">
+          <template #icon>
+            <BookmarkX v-if="run.baseline" :size="15" />
+            <BookmarkPlus v-else :size="15" />
+          </template>
+          {{ run.baseline ? '取消基线' : '设置基线' }}
+        </NButton>
+        <NButton size="small" type="primary" @click="compare()">
+          <template #icon><GitCompareArrows :size="15" /></template>
+          对比轮次
+        </NButton>
+      </div>
+      <div v-if="run" class="meta">
+        <span>{{ formatDateTime(run.run_started_at) }}</span>
+        <span>持续 {{ formatDuration(run.duration_s) }}</span>
+        <VerdictBanner :slo="run.slo" />
+      </div>
+    </header>
+    <NAlert v-if="error" type="error" title="报告加载失败">{{ error }}</NAlert>
+    <template v-else-if="loadingRuns || loading">
+      <NSkeleton height="222px" />
+      <NSkeleton height="326px" />
+    </template>
+    <NEmpty
+      v-else-if="!records.length || !run"
+      class="bench-panel py-20"
+      description="本轮暂无工况数据"
+    />
+    <template v-else>
+      <RunOverviewTable
+        :key="run.run_id"
+        :records="records"
+        :pass-rate="response?.summary.slo_pass_rate ?? null"
+        @expand="showAdvanced(true)"
+        @filter="showRecords"
+      />
+      <div ref="details" tabindex="-1" class="details">
+        <RecordsTable
+          :records="records"
+          :key="run.run_id"
+          :run-id="run.run_id"
+          ref="table"
+          @select="openBenchmarkDetail"
+          @compare-series="compare"
         />
       </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <NButton
-          v-if="selectedRun"
-          size="small"
-          secondary
-          :type="selectedRun.baseline ? 'warning' : 'default'"
-          @click="showBaselineModal = true"
-        >
-          <template #icon>
-            <BookmarkCheck v-if="selectedRun.baseline" class="h-3.5 w-3.5" />
-            <BookmarkPlus v-else class="h-3.5 w-3.5" />
-          </template>
-          {{ selectedRun.baseline ? '取消基线' : '设为基线' }}
-        </NButton>
-
-        <NButton size="small" type="primary" @click="goCompareThisRun">
-          <template #icon>
-            <GitCompareArrows class="h-3.5 w-3.5" />
-          </template>
-          拿本轮去对比
-        </NButton>
-      </div>
-    </div>
-
-    <NAlert v-if="error" type="error" :bordered="true" title="查询失败">
-      {{ error }}
-    </NAlert>
-
-    <!-- Slim Run Header Strip: Version (Hover + 1-click Copy Product Info) · Test Time · SLO -->
-    <VerdictBanner
-      :run="selectedRun"
-      :run-id="routeRunId"
-      :loading="loading"
-    />
-
-    <!-- Workspace Tabs (3 crisp tabs: 结论 / 查数 / 看图) -->
-    <NTabs
-      :value="activeWorkspace"
-      type="line"
-      size="small"
-      @update:value="switchWorkspace($event as WorkspaceTab)"
-    >
-      <NTab name="overview">
-        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
-          <Gauge class="h-3.5 w-3.5" />
-          概览
-        </span>
-      </NTab>
-      <NTab name="table">
-        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
-          <List class="h-3.5 w-3.5" />
-          全量明细 ({{ allRecords.length }})
-        </span>
-      </NTab>
-      <NTab name="trends">
-        <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
-          <TrendingUp class="h-3.5 w-3.5" />
-          趋势分析
-        </span>
-      </NTab>
-    </NTabs>
-
-    <!-- TAB 1: Overview (Highest SLO-Compliant Concurrency per Scenario) -->
-    <div v-if="activeWorkspace === 'overview'">
-      <RunOverviewTable
-        :records="allRecords"
-        :report-name="reportTitle"
-        @select="openBenchmarkDetail"
-        @compare-series="goCompareWithSeries"
-      />
-    </div>
-
-    <!-- TAB 2: Full Records Table (Multi-filter, no Throughput/SLO col, full-row red highlight on breach) -->
-    <div v-else-if="activeWorkspace === 'table'">
-      <RecordsTable
-        :records="allRecords"
-        title="全量压测工况点明细"
-        @select="openBenchmarkDetail"
-        @compare-series="goCompareWithSeries"
-      />
-    </div>
-
-    <!-- TAB 3: Concurrency & Prompt Length Trend Analysis -->
-    <div v-else class="space-y-4">
-      <RunTrendChart
-        :series="response?.series ?? []"
-        :records="allRecords"
-        single-run-mode
-        title="趋势分析"
-        @select="openBenchmarkDetail"
-      />
-    </div>
-
+      <NDrawer :show="expanded" :width="1100" style="max-width: 100vw" @update:show="showAdvanced">
+        <NDrawerContent title="更多指标" closable>
+          <RunTrendChart
+            :series="response?.series ?? []"
+            :records="records"
+            single-run-mode
+            title="趋势分析"
+            @select="openBenchmarkDetail"
+          />
+        </NDrawerContent>
+      </NDrawer>
+    </template>
     <BaselineMarkModal
-      :run="showBaselineModal ? selectedRun : null"
+      :run="showBaselineModal ? run : null"
       :all-runs="runs"
       @close="showBaselineModal = false"
       @updated="onBaselineUpdated"
     />
   </div>
 </template>
+<style scoped>
+.report {
+  container: report / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+}
+.heading,
+.actions,
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.run-id {
+  max-width: 100%;
+  color: var(--ink-secondary);
+  background: var(--bg-muted);
+  font-size: 12px;
+}
+.run-id :deep(.n-button__content) {
+  min-width: 0;
+}
+.run-id span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+h1 {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.3px;
+  line-height: 1.45;
+}
+.meta {
+  grid-column: 1/-1;
+  padding-left: 47px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  gap: 6px 14px;
+}
+.meta > span + span {
+  border-left: 1px solid var(--border-strong);
+  padding-left: 14px;
+}
+.details {
+  scroll-margin-top: 68px;
+  outline: none;
+}
+@container report (max-width:895px) {
+  .top {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .heading {
+    gap: 6px;
+  }
+  .meta {
+    padding-left: 0;
+    grid-row: 2;
+  }
+  .actions {
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  h1 {
+    font-size: 16px;
+  }
+}
+@container report (max-width:540px) {
+  .run-id {
+    order: 1;
+    max-width: 100%;
+  }
+  .actions .n-button {
+    padding-inline: 8px;
+  }
+}
+@container report (max-width:650px) {
+  .meta > span.policy {
+    padding-left: 0;
+    border: none;
+  }
+}
+</style>

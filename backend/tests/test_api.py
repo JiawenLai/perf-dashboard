@@ -211,6 +211,14 @@ async def _check_seed_versions(client: AsyncClient) -> None:
     latest, older = versions[:2]
     assert (await get("versions/counts")) == {"runs": 3, "benchmarks": 51}
     assert (await get("analytics/overview"))["benchmarks"] == 51
+    filtered = await get(
+        "runs", version=older, q="集群 爬坡稳态", include_stats="true", page="1"
+    )
+    assert filtered["total"] == 1
+    cluster = filtered["runs"][0]
+    assert cluster["test_mode"] == "step_steady" and cluster["deploy_mode"] == "cluster"
+    assert cluster["slo"]["by_input"] == {}
+    assert (cluster["slo_pass_count"], cluster["slo_fail_count"]) == (35, 13)
     marked = set()
     series = {}
     for version, (run_count, points) in expected.items():

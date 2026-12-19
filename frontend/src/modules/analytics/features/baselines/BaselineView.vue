@@ -26,7 +26,6 @@ import BaselineMarkModal from '@/modules/analytics/components/BaselineMarkModal.
 import BuildInfoPopover from '@/modules/analytics/components/BuildInfoPopover.vue'
 import type {
   PerfRecord,
-  RunSloPolicy,
   RunSummary,
   SetRunBaselineResponse,
 } from '@/modules/analytics/types/analytics'
@@ -37,6 +36,7 @@ import {
   getScenarioMetaByType,
 } from '@/modules/analytics/utils/scenario'
 import { fetchBaselineEvolution } from '@/modules/analytics/api/analyticsApi'
+import { formatRunSlo } from '@/modules/analytics/utils/slo'
 import BaselineEvolutionPanel from './BaselineEvolutionPanel.vue'
 import { useBaselineArchive } from './useBaselineArchive'
 
@@ -82,22 +82,6 @@ function switchTab(tab: BaselineTab) {
   if (tab === 'archive') delete nextQuery.tab
   else nextQuery.tab = tab
   router.replace({ query: nextQuery })
-}
-
-function formatSloBrief(slo: RunSloPolicy | null | undefined): string {
-  if (!slo) return '未配置 SLO'
-  const parts: string[] = []
-  if (slo.default?.p90_acg_overhead_ms !== null && slo.default?.p90_acg_overhead_ms !== undefined) {
-    const overrides = Object.entries(slo.by_input ?? {})
-      .filter(([, c]) => c?.p90_acg_overhead_ms !== null && c?.p90_acg_overhead_ms !== undefined)
-      .map(([k, c]) => `${k.replace(':1K', '')}≤${Math.round(c.p90_acg_overhead_ms!)}ms`)
-    const baseText = `过ACG ≤ ${Math.round(slo.default.p90_acg_overhead_ms)}ms`
-    parts.push(overrides.length > 0 ? `${baseText} (${overrides.join(' / ')})` : baseText)
-  }
-  if (slo.default?.success_rate_min !== null && slo.default?.success_rate_min !== undefined) {
-    parts.push(`成功率 ≥ ${Number((slo.default.success_rate_min * 100).toFixed(1))}%`)
-  }
-  return parts.join(' · ') || '未配置 SLO'
 }
 
 function formatBuildTriggerLabel(run: RunSummary): string {
@@ -315,7 +299,7 @@ async function onBaselineUpdated(res: SetRunBaselineResponse) {
                       <div class="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
                         <span class="inline-flex items-center gap-1 font-mono-num">
                           <ShieldCheck class="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-                          {{ formatSloBrief(slotDef.slot.slo) }}
+                          {{ formatRunSlo(slotDef.slot.slo) }}
                         </span>
                         <NTag size="tiny" :bordered="true">
                           {{ formatTestModeCn(slotDef.slot.test_mode) }}

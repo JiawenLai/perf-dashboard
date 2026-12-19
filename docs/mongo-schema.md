@@ -1,13 +1,14 @@
 # MongoDB 数据结构（`perf_db`）
 
-采用 **「MongoDB 仅 2 张轻量核心表 + 服务器持久化 Parquet（Zstd，兼容 `.jsonl.gz`）按需实时加载」** 架构。
+压测结果使用两张核心表和按需加载的 Parquet 文件。团队标记单独保存。
 
 ## 集合与持久化文件布局
 
 | 层次 | 名称 / 路径 | 职责 |
 | :--- | :--- | :--- |
-| **轮次主表** | `perf_runs` | 1 轮压测 = 1 文档；保存 `build_info`（产品/版本/构建时间/Git 分支与 Commit）、`deploy_mode`（`single` 单节点 \| `cluster` 3节点集群）、`is_baseline`、`test_mode`、`env`（硬件与软件档案）、`slo`（全轮默认 + 可选按输入档位覆盖）及起止时间 |
+| **轮次主表** | `perf_runs` | 1 轮压测 = 1 文档；保存 `build_info`（产品/版本/构建时间/Git 分支与 Commit）、`deploy_mode`（`single` 单节点 \| `cluster` 3节点集群）、`is_baseline`、`test_mode`、`env`（硬件与软件档案）、`slo`（全轮统一阈值，保留历史按规格配置）及起止时间 |
 | **压测点明细表** | `perf_benchmarks` | 1 个测试点 = 1 文档；保存路由与算法、数值化负载档位、时间窗口、成功/失败/取消计数、与 `perf-benchmark` 对齐的核心性能指标、`acg_lifecycle_us`（`req_to_mock: I1-O0` & `resp_to_perf: O3-I2`）、ACG 运行期动态资源监控、错误分布、10s 时序分桶 `time_buckets`、3 节点均衡 `by_node` 与冷文件相对路径 `trace_file` |
+| **团队标记** | `report_focus` | 首次关注时创建。每轮一个文档，使用复合 `_id: {version, run_id}` 和内置唯一索引，`benchmark_ids` 为关注档位 ID 数组 |
 | **全量单请求持久化** | `data/traces/<run_id>/<benchmark_id>.parquet` | 持久化保存在 `perf-platform` 服务器数据卷（Zstd 压缩 Parquet，同时兼容 `.jsonl.gz`）；表里仅存相对路径 `trace_file.path`，前端点开单请求明细时由后端 DuckDB 实时按需检索分页 |
 
 > 轮次总览列表（`GET /api/v1/runs?page=...&include_stats=false`）**仅查 `perf_runs` 单表**（零关联 `perf_benchmarks`）；下钻报告、2D 热力矩阵与趋势对比查询对 `perf_benchmarks` 自动投影 `{ time_buckets: 0, by_node: 0 }`，不拉取大数组，也不扫描磁盘 Parquet 文件。
@@ -18,6 +19,8 @@
 - **本平台分析模块（`perf-platform` / `analytics`）**：
   - **读取** `perf_runs`、`perf_benchmarks` 及 `TRACE_STORAGE_DIR` 下的持久化追踪文件。
   - **唯一写入操作**：通过 `PATCH /api/v1/runs/{run_id}/baseline` 原子更新 `perf_runs` 文档的 `is_baseline` 布尔字段（同 `build_info.version` + `deploy_mode` 互斥替换）。
+
+- **团队关注模块（`focus`）** 仅写入 `report_focus`。标记使用 `$addToSet`，取消使用 `$pull`，均以版本和轮次匹配单个文档。取消最后一项后数组为空。部署账号需有该集合的读、插入、更新权限。
 
 ## 实体层级与唯一约束
 
@@ -38,7 +41,7 @@ perf_runs.run_id（唯一约束：uniq_run_id）
 | `is_baseline` | `bool` | 版本+部署形态基线开关（权威字段） |
 | `test_mode` / `mode_config` | `string` / `object` | 测试模式（当前 `"step_steady"`，预留未来新压测方式）及窗口配置 `{ ramp_up_s, steady_s, cooldown_s }` |
 | `env` | `object` | 统一环境档案：`{ hw_info_id, testbed_id, hardware: {...}, software: {...} }` |
-| `slo` | `object` | 本轮 SLO 策略（经 ACG 网关消耗 P90 上限 + 成功率下限）：`{ tier, default: { p90_acg_overhead_ms, success_rate_min }, by_input: { "1K:1K": {...}, "300K:1K": {...} } }` |
+| `slo` | `object` | 本轮 SLO 策略（统一读取 `default`，历史 `by_input` 不参与判定。经 ACG 网关消耗 P90 上限 + 成功率下限）：`{ tier, default: { p90_acg_overhead_ms, success_rate_min }, by_input: { "1K:1K": {...}, "300K:1K": {...} } }` |
 | `started_at` / `finished_at` | `ISODate` | 本轮压测起止时间 |
 
 ## 表 2：`perf_benchmarks` 字段说明

@@ -1,11 +1,7 @@
 import { computed, shallowRef, watch } from 'vue'
 import { fetchRecords, fetchRuns } from '@/modules/analytics/api/analyticsApi'
 import { createDefaultFilters } from '@/modules/analytics/features/explorer/useExplorerState'
-import type {
-  PerfRecord,
-  RunSloPolicy,
-  RunSummary,
-} from '@/modules/analytics/types/analytics'
+import type { PerfRecord, RunSummary } from '@/modules/analytics/types/analytics'
 import {
   compareTokenRatios,
   detectScenarioType,
@@ -142,33 +138,6 @@ function evalMaxConcurrencyDirection(
   if (bv > av) return 'improved'
   if (bv < av) return 'regressed'
   return 'neutral'
-}
-
-function sloSignature(slo: RunSloPolicy | null | undefined): string {
-  if (!slo) return ''
-  const defAcg = slo.default?.p90_acg_overhead_ms ?? ''
-  const defSr = slo.default?.success_rate_min ?? ''
-  const overrides = Object.entries(slo.by_input ?? {})
-    .sort(([ka], [kb]) => ka.localeCompare(kb))
-    .map(([k, v]) => `${k}:${v?.p90_acg_overhead_ms ?? ''}:${v?.success_rate_min ?? ''}`)
-    .join(',')
-  return `${defAcg}|${defSr}|${overrides}`
-}
-
-export function formatSloPolicyCompact(slo: RunSloPolicy | null | undefined): string {
-  if (!slo) return '未配置'
-  const parts: string[] = []
-  if (slo.default?.p90_acg_overhead_ms !== null && slo.default?.p90_acg_overhead_ms !== undefined) {
-    const overrides = Object.entries(slo.by_input ?? {})
-      .filter(([, c]) => c?.p90_acg_overhead_ms !== null && c?.p90_acg_overhead_ms !== undefined)
-      .map(([k, c]) => `${k.replace(':1K', '')}≤${Math.round(c.p90_acg_overhead_ms!)}ms`)
-    const base = `过ACG ≤ ${Math.round(slo.default.p90_acg_overhead_ms)}ms`
-    parts.push(overrides.length > 0 ? `${base} (${overrides.join('/')})` : base)
-  }
-  if (slo.default?.success_rate_min !== null && slo.default?.success_rate_min !== undefined) {
-    parts.push(`成功率 ≥ ${Number((slo.default.success_rate_min * 100).toFixed(1))}%`)
-  }
-  return parts.join(' · ') || '未配置'
 }
 
 export function useRunCompare(options: RunCompareInitOptions = {}) {
@@ -372,7 +341,12 @@ export function useRunCompare(options: RunCompareInitOptions = {}) {
 
   const sloPolicyMismatch = computed(() => {
     if (!runA.value || !runB.value) return false
-    return sloSignature(runA.value.slo) !== sloSignature(runB.value.slo)
+    const a = runA.value.slo?.default
+    const b = runB.value.slo?.default
+    return (
+      (a?.p90_acg_overhead_ms ?? null) !== (b?.p90_acg_overhead_ms ?? null) ||
+      (a?.success_rate_min ?? null) !== (b?.success_rate_min ?? null)
+    )
   })
 
   const scenarioRows = computed<ScenarioCompareRow[]>(() => {

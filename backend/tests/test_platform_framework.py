@@ -44,7 +44,7 @@ async def test_platform_info_endpoint_reports_modules_and_profiles() -> None:
         assert res.status_code == 200
         data = res.json()
         assert data["api_v1_prefix"] == "/api/v1"
-        assert [m["id"] for m in data["modules"]] == ["analytics"]
+        assert [m["id"] for m in data["modules"]] == ["analytics", "focus"]
         assert any(p["id"] == "llm_inference" for p in data["metric_profiles"])
         assert data["runners"] == []
 

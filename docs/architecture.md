@@ -6,6 +6,7 @@
 
 ```text
 MongoDB (perf_db — Data Plane)
+  ├── report_focus（团队共享标记，按版本和轮次隔离）
   ├── perf_runs（压测轮次主表：build_info / deploy_mode / is_baseline / env / slo / test_mode）
   └── perf_benchmarks（压测点明细表：routing+algorithm / workload / counts / metrics / acg_lifecycle_us / resources / time_buckets / trace_file 指针）
 Persistent Trace Storage（TRACE_STORAGE_DIR）
@@ -24,6 +25,7 @@ FastAPI 模块化单体后端（backend/app/）
   │   └── platform_router.py 平台级接口（/api/v1/health、/api/v1/platform/info）
   └── modules/               垂直业务域模块（每个模块自包含 router/schemas/service/repository）
       ├── registry.py        集中模块注册入口
+      ├── focus/             报告重点关注，通过 analytics 的 ReportScope 校验版本和归属
       └── analytics/         性能看板与基线分析模块（原压测看板完整迁入）
         │
         ▼  JSON over HTTP（/api/v1；开发期 Vite 代理至 :8000，生产期经 Nginx 反代）
@@ -66,8 +68,10 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 | `GET /api/v1/records` | 只读 | 多维条件查询明细记录（支持 `router_algorithm`、`test_mode`、`slo_status`、`has_errors`），返回汇总 KPI（`RecordsSummary`）和按曲线分组的 `PerfSeries` |
 | `GET /api/v1/benchmarks/detail` | 只读 | 按 `benchmark_id` 按需获取单压测点 10s 时序桶、3 节点均衡及持久化追踪文件元信息 |
 | `GET /api/v1/benchmarks/traces` | 只读 | 通过 DuckDB 实时按需检索持久化 `.parquet`（兼容 `.jsonl.gz`）单请求 16 时间戳明细，支持 `trace_id`/状态/阶段/节点过滤与分页 |
-| `GET /api/v1/runs` | 只读 | 查询压测轮次列表（支持单表分页 `page`/`page_size`、筛选 `deploy_mode`/`baseline`/`version`/`test_mode`/`started_from`/`started_to`/`q` 与排序 `sort_by=started_at\|build_time\|version\|duration_s`）；分页查询默认 `include_stats=false`，**仅查 `perf_runs` 单表**（不关联 `perf_benchmarks`），并返回 `total`、`total_pages`、`stats` 与筛选项枚举 |
+| `GET /api/v1/runs` | 只读 | 查询压测轮次列表（支持单表分页 `page`/`page_size`、筛选 `deploy_mode`/`baseline`/`version`/`test_mode`/`started_from`/`started_to`/`q` 与排序 `sort_by=started_at\|build_time\|version\|duration_s`）；分页查询默认 `include_stats=false`，**仅查 `perf_runs` 单表**（不关联 `perf_benchmarks`），并返回 `total`、`total_pages`、`stats` 与筛选项枚举。`q` 支持测试方式中文名与多关键词交集 |
 | `PATCH /api/v1/runs/{run_id}/baseline` | **写入** | 原子更新 `perf_runs.is_baseline` 布尔字段；`replace_existing=true` 时自动清除同 `build_info.version + deploy_mode` 下其他轮次的基线标记，并发布 `analytics.baseline_updated` 领域事件 |
+| `GET /api/v1/focus/runs/{run_id}?version=…` | 只读 | 返回该版本、轮次下的团队关注列表 `benchmark_ids`。版本必填 |
+| `PATCH /api/v1/focus/runs/{run_id}?version=…` | **写入** | 请求体为 `{"benchmark_id": "…", "focused": true}`，传 `false` 取消。返回更新后的标记列表。版本、轮次或档位归属不匹配返回 404 |
 | `GET /api/v1/series` | 只读 | 返回可选对比曲线列表（`{run_id}::{testcase_id}`）及系统自动生成的对比预设（`ComparePreset`）；支持 `?baseline_only=true` |
 | `POST /api/v1/compare` | 只读 | 可显式传入 `base_version` 指定基准所属版本，目标均属于 `version`。将 1 组基准曲线与 1~3 组目标曲线按 `concurrency` 对齐对比，返回各项指标差值、SLO 迁移及 `verdict` 结论 |
 
@@ -80,8 +84,8 @@ Vue 3 微内核平台前端（frontend/src/ — Naive UI + Tailwind CSS v4 + ECh
 | 路由 | 名称 | 所属模块 | 组件 | 职责 |
 | :--- | :--- | :--- | :--- | :--- |
 | `/platform` | `platform-overview` | `platform` | `modules/platform/views/PlatformOverviewView.vue` | 展示压测链路、时段性能汇总、最近压测轮次和告警区 |
-| `/` | `runs` | `analytics` | `modules/analytics/features/runs/RunsListView.vue` | 单表分页浏览压测轮次（7 核心列）、多维筛选排序、跨页勾选对比、标注/取消版本基线 |
-| `/runs/:runId` | `run-detail` | `analytics` | `modules/analytics/features/runs/RunDetailView.vue` | 单轮压测报告（精简顶栏 + 3 标签页：概览、全量明细、趋势分析） |
+| `/` | `runs` | `analytics` | `modules/analytics/features/runs/RunsListView.vue` | 按版本分页浏览轮次，显式请求 `include_stats=true` 显示达标率。按达标率排序时取全部匹配摘要再分页。点击行按需获取该轮 `/records`，按访问路径展示 QPS、TTFT P90 和最高达标档位，支持跨页对比与基线标注 |
+| `/runs/:runId` | `run-detail` | `analytics` | `modules/analytics/features/runs/RunDetailView.vue` | 单页压测报告。矩阵按访问路径和输入输出展示 SLO 达标率，联动 QPS 或 TTFT P90 曲线。数据详情支持路径、规格、未达标与团队关注筛选，每页可选 20、50 或 100 条。支持跳转档位，兼容 `?view=table` 定位明细、`?view=trends` 打开更多指标。 |
 | `/runs/:runId/benchmarks/:benchmarkId` | `benchmark-detail` | `analytics` | `modules/analytics/features/runs/BenchmarkDetailView.vue` | 可分享的独立并发档位详情页（支持 `?tab=&node=&trace=` 直链、同场景并发快切、10s 时间轴/3节点均衡、单请求轨迹与 `AcgLifecycleVisualizer.vue` 双层网关 16 点 U 型架构 + 5 泳道微秒时间轴） |
 | `/baselines` | `baselines` | `analytics` | `modules/analytics/features/baselines/BaselineView.vue` | 仅聚焦官方已标注基线版本（`baseline_only=true`），双 Tab 呈现「当前版本档案」单机与集群基线与「跨版本演进」（支持 `SLO 最高并发` 及过 ACG / TTFT / E2E / 成功率趋势，点击直达并发档位详情页） |
 | `/compare` | `compare` | `analytics` | `modules/analytics/features/compare/CompareView.vue` | 两轮压测（基准 A vs 目标 B）全场景多指标对比（支持 `?version=&base_version=&a=&b=&tab=&scenario=` 直链、形态/SLO 差异提示、按指标汇总总览与逐档双线叠加明细） |

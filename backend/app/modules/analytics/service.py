@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.metrics import LLM_INFERENCE_PROFILE, MetricProfile
+from app.modules.analytics.repository import PerfRepository
 from app.modules.analytics.schemas import (
     AcgLifecycleUs,
     AcgPhaseStats,
@@ -47,6 +48,21 @@ from app.modules.analytics.trace_loader import trace_file_exists
 
 SERIES_KEY_SEP = "::"
 _TOKEN_PART_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kKmM])?\s*$")
+
+
+@dataclass(frozen=True)
+class ReportScope:
+    """Read-only ownership checks for modules referencing report data."""
+
+    repo: PerfRepository
+
+    async def contains(
+        self, version: str, run_id: str, benchmark_id: str | None = None
+    ) -> bool:
+        run = await self.repo.find_run_by_id(run_id)
+        if not run or parse_build_info(run.get("build_info")).version != version:
+            return False
+        return benchmark_id is None or await self.repo.has_benchmark(run_id, benchmark_id)
 
 
 def make_series_key(run_id: str, testcase_id: str) -> str:
@@ -152,41 +168,8 @@ def parse_run_slo_policy(raw: Any) -> RunSloPolicy | None:
             p90_acg_overhead_ms=_parse_slo_acg_ms(raw),
             success_rate_min=_as_float(raw.get("success_rate_min")),
         )
-    by_input: dict[str, SloConfig] = {}
-    raw_by = raw.get("by_input")
-    if isinstance(raw_by, dict):
-        for k, v in raw_by.items():
-            if isinstance(v, dict):
-                by_input[str(k)] = SloConfig(
-                    tier=v.get("tier") or tier,
-                    p90_acg_overhead_ms=_parse_slo_acg_ms(v),
-                    success_rate_min=_as_float(v.get("success_rate_min")),
-                )
-    return RunSloPolicy(tier=tier, default=default_cfg, by_input=by_input)
-
-
-def resolve_slo_for_point(
-    run_slo: RunSloPolicy | None,
-    token_label: str | None,
-) -> SloConfig | None:
-    if run_slo is None:
-        return None
-    if token_label and token_label in run_slo.by_input:
-        override = run_slo.by_input[token_label]
-        return SloConfig(
-            tier=override.tier or run_slo.tier,
-            p90_acg_overhead_ms=(
-                override.p90_acg_overhead_ms
-                if override.p90_acg_overhead_ms is not None
-                else run_slo.default.p90_acg_overhead_ms
-            ),
-            success_rate_min=(
-                override.success_rate_min
-                if override.success_rate_min is not None
-                else run_slo.default.success_rate_min
-            ),
-        )
-    return run_slo.default
+    # Historical by_input entries stay in MongoDB. All views use the run-wide policy.
+    return RunSloPolicy(tier=tier, default=default_cfg)
 
 
 def _parse_acg_phase(raw: Any) -> AcgPhaseStats | None:
@@ -439,7 +422,7 @@ def normalize_record(
         if req_p90 is not None or resp_p90 is not None:
             p90_acg_overhead_ms = round(((req_p90 or 0.0) + (resp_p90 or 0.0)) / 1000.0, 2)
 
-    slo = resolve_slo_for_point(run_slo, token_label)
+    slo = run_slo.default if run_slo else None
     slo_acg_passed: bool | None = None
     slo_success_passed: bool | None = None
     if slo is not None:

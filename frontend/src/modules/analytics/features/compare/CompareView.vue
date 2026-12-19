@@ -25,9 +25,10 @@ import BuildInfoPopover from '@/modules/analytics/components/BuildInfoPopover.vu
 import type { RunSummary } from '@/modules/analytics/types/analytics'
 import { formatBuildTime, formatDateTime } from '@/shared/utils/format'
 import { formatDeployModeCn, formatTestModeCn } from '@/modules/analytics/utils/scenario'
+import { formatRunSlo } from '@/modules/analytics/utils/slo'
 import CompareDetailPanel from './CompareDetailPanel.vue'
 import CompareOverviewPanel from './CompareOverviewPanel.vue'
-import { formatSloPolicyCompact, useRunCompare } from './useRunCompare'
+import { useRunCompare } from './useRunCompare'
 
 type CompareTab = 'overview' | 'detail'
 
@@ -257,7 +258,7 @@ async function copyShareLink() {
             </NTag>
             <NTag v-if="runA.baseline" size="tiny" :bordered="false" type="warning">基线</NTag>
             <span>{{ formatTestModeCn(runA.test_mode) }}</span>
-            <span class="font-mono-num">SLO: {{ formatSloPolicyCompact(runA.slo) }}</span>
+            <span class="font-mono-num">SLO: {{ formatRunSlo(runA.slo) }}</span>
           </div>
         </div>
 
@@ -320,7 +321,7 @@ async function copyShareLink() {
             </NTag>
             <NTag v-if="runB.baseline" size="tiny" :bordered="false" type="warning">基线</NTag>
             <span>{{ formatTestModeCn(runB.test_mode) }}</span>
-            <span class="font-mono-num">SLO: {{ formatSloPolicyCompact(runB.slo) }}</span>
+            <span class="font-mono-num">SLO: {{ formatRunSlo(runB.slo) }}</span>
           </div>
         </div>
       </div>
@@ -340,7 +341,7 @@ async function copyShareLink() {
       type="warning"
       :bordered="true"
     >
-      两轮 SLO 阈值不同（A：{{ formatSloPolicyCompact(runA.slo) }}；B：{{ formatSloPolicyCompact(runB.slo) }}），「SLO 最高并发」与状态迁移仅供参考。
+      两轮 SLO 阈值不同（A：{{ formatRunSlo(runA.slo) }}；B：{{ formatRunSlo(runB.slo) }}），「SLO 最高并发」与状态迁移仅供参考。
     </NAlert>
 
     <NAlert v-if="error" type="error" :bordered="true" title="加载对比数据失败">

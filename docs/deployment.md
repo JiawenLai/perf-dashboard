@@ -181,7 +181,7 @@ docker compose exec -T backend python /tmp/import_real_runs.py import --data-dir
 | `MONGO_DB` | 后端 / Compose | `perf_db` | 目标数据库名 |
 | `TRACE_STORAGE_DIR` | 后端 / Compose | 宿主机 `./data/traces`（映射容器内 `/app/data/traces`） | 服务端持久化 Parquet（`.parquet` / `.jsonl.gz`）单请求轨迹文件的宿主机挂载目录；可通过 `TRACE_STORAGE_CONTAINER_DIR` 调整容器内路径 |
 | `CORS_ORIGINS` | 后端 / Compose | `http://localhost:5173,http://127.0.0.1:5173` | 跨域白名单（逗号分隔）；经内置 Nginx 同源反代 `/api/` 时一般无需额外配置 |
-| `ENABLED_MODULES` | 后端 / Compose | 空（启用全部已注册模块） | 按逗号分隔指定启用的后端模块 ID（如 `analytics`），留空则加载 `ALL_MODULES` 全部模块 |
+| `ENABLED_MODULES` | 后端 / Compose | 空（启用全部已注册模块） | 按逗号分隔指定后端模块 ID。完整报告和团队标记需启用 `analytics,focus`，留空加载全部模块。数据库账号需能读写 `report_focus`，首次标记时自动创建该集合 |
 | `WEB_PORT` | Compose (`frontend`) | `80` | 宿主机对外暴露的 HTTP 端口 |
 | `APP_TAG` | Compose | `latest` | 前后端镜像标签，用于版本发布与快速回滚 |
 | `PYTHON_IMAGE` / `UV_IMAGE` / `NODE_IMAGE` / `NGINX_IMAGE` | Docker 构建参数 | 见 `docker-compose.yml` | 内网基础镜像源覆盖地址 |

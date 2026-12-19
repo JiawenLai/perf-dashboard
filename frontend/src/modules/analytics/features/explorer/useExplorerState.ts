@@ -4,6 +4,7 @@ import type {
   ExplorerFilterState,
   RecordsResponse,
   RunSummary,
+  SetRunBaselineResponse,
 } from '@/modules/analytics/types/analytics'
 
 export function createDefaultFilters(): ExplorerFilterState {
@@ -37,7 +38,6 @@ export function useExplorerState(initialRunId?: string) {
   const selectedRunId = shallowRef<string>(initialRunId ?? '')
   const runsLoaded = shallowRef(false)
   const loadingRuns = shallowRef(false)
-  const refreshTick = shallowRef(0)
 
   const response = shallowRef<RecordsResponse | null>(null)
   const loading = shallowRef(false)
@@ -53,9 +53,7 @@ export function useExplorerState(initialRunId?: string) {
       const res = await fetchRuns({ includeStats: false })
       runs.value = res.runs
       runsLoaded.value = true
-      if (initialRunId && res.runs.some((r) => r.run_id === initialRunId)) {
-        selectedRunId.value = initialRunId
-      } else if (res.runs.length > 0 && !selectedRunId.value) {
+      if (res.runs.length > 0 && !selectedRunId.value) {
         selectedRunId.value = res.runs[0].run_id
       }
     } catch (err) {
@@ -65,21 +63,37 @@ export function useExplorerState(initialRunId?: string) {
     }
   }
 
-  async function refreshRuns() {
-    const res = await fetchRuns({ includeStats: false })
-    runs.value = res.runs
-    refreshTick.value += 1
+  function applyBaselineUpdate(result: SetRunBaselineResponse) {
+    const replaced = new Set(result.replaced_run_ids)
+    runs.value = runs.value.map((run) => {
+      if (run.run_id === result.run_id) return { ...run, baseline: result.baseline }
+      return replaced.has(run.run_id) ? { ...run, baseline: false } : run
+    })
   }
+
+  const reportResponse = computed(() => {
+    const current = response.value
+    const run = selectedRun.value
+    if (!current || !run) return current
+    const baselineRecords = run.baseline ? current.records.length : 0
+    if (
+      current.summary.baseline_records === baselineRecords &&
+      current.series.every((series) => series.baseline === run.baseline)
+    )
+      return current
+    return {
+      ...current,
+      records: current.records.map((record) => ({ ...record, baseline: run.baseline })),
+      series: current.series.map((series) => ({ ...series, baseline: run.baseline })),
+      summary: { ...current.summary, baseline_records: baselineRecords },
+    }
+  })
 
   function selectRun(runId: string) {
     selectedRunId.value = runId
   }
 
-  const queryKey = computed(() =>
-    runsLoaded.value && selectedRunId.value
-      ? `${refreshTick.value}:${selectedRunId.value}`
-      : '',
-  )
+  const queryKey = computed(() => (runsLoaded.value && selectedRunId.value ? selectedRunId.value : ''))
 
   watch(
     queryKey,
@@ -127,10 +141,10 @@ export function useExplorerState(initialRunId?: string) {
     selectedRunId,
     selectedRun,
     loadingRuns,
-    response,
+    response: reportResponse,
     loading,
     error,
     selectRun,
-    refreshRuns,
+    applyBaselineUpdate,
   }
 }

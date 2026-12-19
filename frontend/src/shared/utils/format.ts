@@ -18,6 +18,16 @@ export function formatMsExact(val: number | null | undefined): string {
   return `${val.toLocaleString(undefined, { maximumFractionDigits: 1 })} ms`
 }
 
+export function formatLatency(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—'
+  const magnitude = Math.abs(ms)
+  if (magnitude >= 1000) return `${(ms / 1000).toFixed(2)} s`
+  if (magnitude > 0 && magnitude < 1) {
+    return `${(ms * 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} µs`
+  }
+  return formatMsExact(ms)
+}
+
 export function formatThroughput(val: number | null | undefined): string {
   if (val === null || val === undefined || Number.isNaN(val)) return '—'
   return `${val.toLocaleString(undefined, { maximumFractionDigits: 1 })} tok/s`
