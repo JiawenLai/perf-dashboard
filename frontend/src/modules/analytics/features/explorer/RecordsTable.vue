@@ -1,486 +1,356 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
 import {
-  NButton,
-  NCheckbox,
   NPagination,
-  NRadioButton,
   NRadioGroup,
+  NRadioButton,
+  NButton,
   NSelect,
+  NEmpty,
+  NAlert,
+  NCheckbox,
   NTag,
-  type SelectOption,
+  NTooltip,
+  NPopover,
 } from 'naive-ui'
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  ExternalLink,
-  GitCompareArrows,
-  RotateCcw,
-} from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, ArrowUpDown, CircleAlert } from 'lucide-vue-next'
 import type { PerfRecord } from '@/modules/analytics/types/analytics'
-import { formatUs } from '@/modules/analytics/utils/acgLifecycle'
-import {
-  formatBandwidthGbps,
-  formatMemGb,
-  formatMs,
-  formatMsExact,
-  formatPercent,
-} from '@/shared/utils/format'
-import {
-  compareTokenRatios,
-  detectScenarioType,
-  getScenarioMetaByType,
-  type ScenarioType,
-} from '@/modules/analytics/utils/scenario'
+import { acgTtftLossMs, pathKey, pathLabel, benchmarkRoute } from '@/modules/analytics/utils/runReport'
+import { formatLatency, formatPercent } from '@/shared/utils/format'
+import { compareTokenRatios, parseTokenRatio } from '@/modules/analytics/utils/scenario'
+import { useRunFocus } from './useRunFocus'
 
-const {
-  records,
-  title = '全量压测工况点明细',
-  showRunColumn = false,
-  embedded = false,
-} = defineProps<{
-  records: PerfRecord[]
-  title?: string
-  showRunColumn?: boolean
-  embedded?: boolean
-}>()
-
-const emit = defineEmits<{
-  select: [record: PerfRecord]
-  compareSeries: [seriesKey: string]
-}>()
-
-type LocalSortKey = 'concurrency' | 'p90_ttft' | 'p90_e2el' | 'p90_acg_overhead_ms' | 'success_rate'
-
-const localSortBy = shallowRef<LocalSortKey>('concurrency')
-const localSortOrder = shallowRef<'asc' | 'desc'>('asc')
-
-const sortableCols: Array<{ key: LocalSortKey; label: string }> = [
-  { key: 'concurrency', label: '并发' },
-  { key: 'p90_ttft', label: 'TTFT P90' },
-  { key: 'p90_e2el', label: 'E2E P90' },
-  { key: 'p90_acg_overhead_ms', label: '过ACG P90 (过 / 回)' },
-  { key: 'success_rate', label: '成功率' },
+const { records, runId } = defineProps<{ records: PerfRecord[]; runId: string }>()
+const { ids, ready, pending, syncError, refresh, toggle } = useRunFocus(runId)
+const focusedOnly = shallowRef(false)
+defineEmits<{ select: [record: PerfRecord]; compareSeries: [series: string] }>()
+const path = shallowRef<string | null>(null)
+const spec = shallowRef<string | null>(null)
+const metricHelp = [
+  {
+    label: 'QPS',
+    columnClass: 'performance-start',
+    description: '统计窗口内每秒成功完成的请求数，单位为请求/秒。',
+  },
+  {
+    label: 'TTFT P90',
+    columnClass: 'latency-column',
+    description: '从发出请求到收到首个 Token 的耗时。P90 表示 90% 的统计样本在该时长内收到首个 Token。',
+  },
+  {
+    label: 'TTFT 损耗',
+    columnClass: 'latency-column',
+    description: '单请求损耗 = (I1 − O0) + (O3 − I2)。本指标展示请求和首响两段耗时的 P90 之和，按数值显示为 µs、ms 或 s。直连或任一段数据缺失时显示「—」。',
+  },
 ]
+const activeMetricHelp = shallowRef('')
 
-function toggleLocalSort(key: LocalSortKey) {
-  if (localSortBy.value === key) {
-    localSortOrder.value = localSortOrder.value === 'asc' ? 'desc' : 'asc'
-  } else {
-    localSortBy.value = key
-    localSortOrder.value = key === 'concurrency' ? 'asc' : 'desc'
-  }
+function showMetricHelp(label: string, show: boolean) {
+  if (show) activeMetricHelp.value = label
+  else if (activeMetricHelp.value === label) activeMetricHelp.value = ''
 }
-
-const SCENARIO_ORDER: Record<ScenarioType, number> = {
-  direct: 0,
-  aggregate: 1,
-  semantic: 2,
-  other: 3,
-}
-
-// Rich built-in multi-dimensional filters
-const ratioFilter = shallowRef<string>('all')
-const routeModeFilter = shallowRef<ScenarioType | null>(null)
-const algoFilter = shallowRef<string | null>(null)
-const concFilter = shallowRef<number | null>(null)
-const onlyFailed = shallowRef(false)
+const sortColumns = [
+  { key: 'spec', label: '输入 / 输出', shortLabel: '规格' },
+  { key: 'concurrency', label: '并发', shortLabel: '并发' },
+] as const
+type SortKey = (typeof sortColumns)[number]['key']
+type SortDirection = 'ascending' | 'descending'
+const sort = shallowRef<{ key: SortKey; direction: SortDirection }>({
+  key: 'concurrency',
+  direction: 'ascending',
+})
+const failedOnly = shallowRef(false)
 const page = shallowRef(1)
-const pageSize = shallowRef(15)
-const PAGE_SIZES = [15, 30, 50]
-
-const availableRatios = computed(() =>
-  Array.from(
-    new Set(records.map((r) => r.token_ratio).filter((x): x is string => Boolean(x))),
-  ).sort(compareTokenRatios),
-)
-
-const routeModeOptions = computed<SelectOption[]>(() => {
-  const seen = new Map<ScenarioType, string>()
-  for (const r of records) {
-    const st = detectScenarioType(r.access_path, r.router_type)
-    if (!seen.has(st)) seen.set(st, getScenarioMetaByType(st).label)
-  }
-  return Array.from(seen.entries())
-    .sort((a, b) => SCENARIO_ORDER[a[0]] - SCENARIO_ORDER[b[0]])
+const pageSizes = [20, 50, 100]
+const pageSize = shallowRef(pageSizes[0])
+const pathOptions = computed(() =>
+  [...new Map(records.map((r) => [pathKey(r), pathLabel(r)]))]
     .map(([value, label]) => ({ value, label }))
-})
-
-const algoOptions = computed<SelectOption[]>(() => {
-  const set = new Set<string>()
-  for (const r of records) {
-    if (r.router_algorithm) set.add(r.router_algorithm)
-  }
-  return Array.from(set)
-    .sort((a, b) => a.localeCompare(b))
-    .map((v) => ({ value: v, label: v }))
-})
-
-const concOptions = computed<SelectOption[]>(() =>
-  Array.from(new Set(records.map((r) => r.concurrency)))
-    .sort((a, b) => a - b)
-    .map((c) => ({ value: c, label: `C=${c}` })),
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN')),
 )
-
-const hasFilters = computed(
-  () =>
-    ratioFilter.value !== 'all' ||
-    routeModeFilter.value !== null ||
-    algoFilter.value !== null ||
-    concFilter.value !== null ||
-    onlyFailed.value,
+const specOptions = computed(() =>
+  [...new Set(records.map((r) => r.token_ratio ?? ''))]
+    .sort(compareTokenRatios)
+    .map((value) => ({ value, label: value || '未标明' })),
 )
-
-function resetFilters() {
-  ratioFilter.value = 'all'
-  routeModeFilter.value = null
-  algoFilter.value = null
-  concFilter.value = null
-  onlyFailed.value = false
+function sortIcon(key: SortKey) {
+  if (sort.value.key !== key) return ArrowUpDown
+  return sort.value.direction === 'ascending' ? ArrowUp : ArrowDown
 }
 
-const filteredAndSortedRecords = computed(() => {
-  const filtered = records.filter((r) => {
-    if (ratioFilter.value !== 'all' && r.token_ratio !== ratioFilter.value) return false
-    if (routeModeFilter.value && detectScenarioType(r.access_path, r.router_type) !== routeModeFilter.value) {
-      return false
-    }
-    if (algoFilter.value && r.router_algorithm !== algoFilter.value) return false
-    if (concFilter.value !== null && r.concurrency !== concFilter.value) return false
-    if (onlyFailed.value && r.slo_passed !== false) return false
-    return true
-  })
+function nextDirection(key: SortKey): SortDirection {
+  return sort.value.key === key && sort.value.direction === 'ascending' ? 'descending' : 'ascending'
+}
 
-  const key = localSortBy.value
-  const dir = localSortOrder.value === 'asc' ? 1 : -1
+function sortAction(key: SortKey, label: string) {
+  return '按' + label + (nextDirection(key) === 'ascending' ? '升序' : '降序') + '排列'
+}
 
-  return [...filtered].sort((a, b) => {
-    const va = a[key]
-    const vb = b[key]
-    if (va === null && vb === null) {
-      return (
-        compareTokenRatios(a.token_ratio, b.token_ratio) ||
-        a.concurrency - b.concurrency
-      )
-    }
-    if (va === null) return 1
-    if (vb === null) return -1
-    if (va !== vb) return (va - vb) * dir
-    return compareTokenRatios(a.token_ratio, b.token_ratio) || a.concurrency - b.concurrency
-  })
-})
-
-watch([ratioFilter, routeModeFilter, algoFilter, concFilter, onlyFailed, () => records.length], () => {
+function changeSort(key: SortKey) {
+  sort.value = { key, direction: nextDirection(key) }
   page.value = 1
-})
-
-const pagedRecords = computed(() => {
-  const start = (page.value - 1) * pageSize.value
-  return filteredAndSortedRecords.value.slice(start, start + pageSize.value)
-})
-
-const pageRangeText = computed(() => {
-  const total = filteredAndSortedRecords.value.length
-  if (total === 0) return '共 0 条'
-  const start = (page.value - 1) * pageSize.value + 1
-  const end = Math.min(page.value * pageSize.value, total)
-  return `显示第 ${start}–${end} 条 / 共 ${total} 条`
-})
-
-function splitTokenRatio(ratio: string | null): string {
-  if (!ratio) return '—'
-  return ratio.replace(':', ' / ')
 }
 
-function rowFailTooltip(row: PerfRecord): string | undefined {
-  if (row.slo_passed !== false) return undefined
-  const reasons: string[] = []
-  if (row.slo_acg_passed === false && row.slo?.p90_acg_overhead_ms !== null) {
-    reasons.push(
-      `过ACG P90 (${formatMsExact(row.p90_acg_overhead_ms)}) 超过 SLO 上限 ${row.slo?.p90_acg_overhead_ms}ms`,
-    )
-  }
-  if (row.slo_success_passed === false && row.slo?.success_rate_min !== null) {
-    reasons.push(
-      `成功率 (${formatPercent(row.success_rate, 2)}) 低于 SLO 要求 ${formatPercent(row.slo?.success_rate_min, 1)}`,
-    )
-  }
-  return reasons.length > 0 ? `未达 SLO：${reasons.join('；')}` : '未达 SLO'
+function compareTokenCounts(left: number | null, right: number | null, direction: number) {
+  if (left == null || right == null) return Number(left == null) - Number(right == null)
+  return (left - right) * direction
+}
+
+const sorted = computed(() => {
+  const { key, direction: sortDirection } = sort.value
+  const direction = sortDirection === 'descending' ? -1 : 1
+  const rows = records.map((record) => {
+    const tokens = parseTokenRatio(record.token_ratio)
+    return {
+      record,
+      input: record.input_tokens ?? tokens.input,
+      output: record.output_tokens ?? tokens.output,
+    }
+  })
+  return rows
+    .sort((a, b) => {
+      const bySpec =
+        key === 'spec'
+          ? compareTokenCounts(a.input, b.input, direction) ||
+            compareTokenCounts(a.output, b.output, direction)
+          : 0
+      return (
+        bySpec ||
+        (a.record.concurrency - b.record.concurrency) * (key === 'concurrency' ? direction : 1) ||
+        compareTokenRatios(a.record.token_ratio, b.record.token_ratio) ||
+        pathLabel(a.record).localeCompare(pathLabel(b.record), 'zh-CN')
+      )
+    })
+    .map(({ record }) => record)
+})
+const matching = computed(() =>
+  sorted.value.filter(
+    (r) =>
+      (!focusedOnly.value || ids.value.has(r.benchmark_id)) &&
+      (path.value === null || pathKey(r) === path.value) &&
+      (spec.value === null || (r.token_ratio ?? '') === spec.value),
+  ),
+)
+const failed = computed(() => matching.value.filter((r) => r.slo_passed === false))
+const filtered = computed(() => (failedOnly.value ? failed.value : matching.value))
+const visible = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filtered.value.slice(start, start + pageSize.value)
+})
+watch([path, spec, failedOnly, focusedOnly, pageSize], () => (page.value = 1))
+watch(filtered, (rows) => {
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(rows.length / pageSize.value)))
+})
+function showRecords(route: string | null = null, ratio: string | null = null) {
+  path.value = route
+  spec.value = ratio
+  focusedOnly.value = false
+  failedOnly.value = false
+  page.value = 1
+}
+defineExpose({ showRecords })
+function status(r: PerfRecord) {
+  if (r.slo_passed == null) return '未评估'
+  if (r.slo_passed) return '达标'
+  if (r.slo_success_passed === false && r.slo_acg_passed === false) return '两项未达标'
+  return r.slo_success_passed === false ? '成功率不足' : '网关耗时超标'
 }
 </script>
-
 <template>
-  <section :class="embedded ? '' : 'bench-panel overflow-hidden'">
-    <!-- Header + Built-in Multi-Dimensional Filters -->
-    <div
-      v-if="!embedded"
-      class="space-y-2.5 border-b border-[var(--border-hairline)] px-5 py-3"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <h2 class="font-display text-sm font-bold text-[var(--ink-primary)]">
-            {{ title }}
-          </h2>
-          <NTag size="small" :bordered="false" class="font-mono-num">
-            {{ filteredAndSortedRecords.length }} / {{ records.length }} 点
-          </NTag>
-        </div>
-        <span class="text-[11.5px] text-[var(--ink-muted)]">
-          未达 SLO 档位以浅红底色高亮标识；点击任意行穿透 16 点微秒生命周期
-        </span>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <NRadioGroup
-          v-if="availableRatios.length > 1"
-          v-model:value="ratioFilter"
-          size="small"
-          name="records-ratio-filter"
-        >
-          <NRadioButton value="all">全部规格</NRadioButton>
-          <NRadioButton v-for="r in availableRatios" :key="r" :value="r" class="font-mono-num">
-            {{ r }}
-          </NRadioButton>
-        </NRadioGroup>
-
-        <NSelect
-          v-if="routeModeOptions.length > 1"
-          v-model:value="routeModeFilter"
-          :options="routeModeOptions"
-          size="small"
-          clearable
-          placeholder="路由模式"
-          style="width: 120px"
-        />
-
-        <NSelect
-          v-if="algoOptions.length > 0"
-          v-model:value="algoFilter"
-          :options="algoOptions"
-          size="small"
-          clearable
-          placeholder="路由算法"
-          style="width: 152px"
-        />
-
-        <NSelect
-          v-if="concOptions.length > 1"
-          v-model:value="concFilter"
-          :options="concOptions"
-          size="small"
-          clearable
-          placeholder="并发档位"
-          style="width: 112px"
-          class="font-mono-num"
-        />
-
-        <NCheckbox v-model:checked="onlyFailed">
-          <span class="text-xs text-[var(--ink-secondary)]">仅看未达标</span>
-        </NCheckbox>
-
-        <NButton v-if="hasFilters" size="small" quaternary @click="resetFilters">
-          <template #icon>
-            <RotateCcw class="h-3.5 w-3.5" />
+  <section class="bench-panel records" aria-labelledby="record-title">
+    <header>
+      <div class="records-heading">
+        <h2 id="record-title">数据详情</h2>
+        <NPopover trigger="click" placement="bottom-start" :width="240">
+          <template #trigger>
+            <NButton
+              text
+              size="tiny"
+              class="mobile-metric-help"
+              aria-label="指标说明"
+            >
+              <template #icon><CircleAlert :size="15" aria-hidden="true" /></template>
+            </NButton>
           </template>
-          重置
+          <dl class="metric-help-list">
+            <template v-for="metric in metricHelp" :key="metric.label">
+              <dt>{{ metric.label }}</dt>
+              <dd>{{ metric.description }}</dd>
+            </template>
+          </dl>
+        </NPopover>
+      </div>
+      <div class="mobile-sort" role="group" aria-label="表格排序">
+        <NButton
+          v-for="column in sortColumns"
+          :key="column.key"
+          size="small"
+          secondary
+          :type="sort.key === column.key ? 'primary' : 'default'"
+          :aria-label="sortAction(column.key, column.label)"
+          @click="changeSort(column.key)"
+        >
+          <template #icon><component :is="sortIcon(column.key)" :size="14" /></template>
+          {{ column.shortLabel
+          }}{{ sort.key === column.key ? (sort.direction === 'ascending' ? '升序' : '降序') : '排序' }}
         </NButton>
       </div>
-    </div>
-
-    <div class="overflow-x-auto">
-      <table class="w-full border-collapse text-left text-xs">
+      <div class="filters">
+        <div class="scenario-filters">
+          <NSelect
+            v-model:value="path"
+            :options="pathOptions"
+            clearable
+            size="small"
+            aria-label="访问路径"
+            placeholder="访问路径"
+            style="width: 162px"
+          />
+          <NSelect
+            v-model:value="spec"
+            :options="specOptions"
+            clearable
+            size="small"
+            aria-label="输入 / 输出"
+            placeholder="输入 / 输出"
+            style="width: 134px"
+          />
+        </div>
+        <div class="result-filters">
+          <NCheckbox v-model:checked="focusedOnly" :disabled="!ready" class="only-focus">
+            仅看关注
+          </NCheckbox>
+          <NRadioGroup v-model:value="failedOnly" size="small" aria-label="达标状态">
+            <NRadioButton :value="false">全部 {{ matching.length }}</NRadioButton>
+            <NRadioButton :value="true">未达标 {{ failed.length }}</NRadioButton>
+          </NRadioGroup>
+        </div>
+      </div>
+    </header>
+    <NAlert v-if="syncError" type="warning" :bordered="false">
+      团队关注标记同步失败
+      <NButton text type="primary" @click="refresh">重试</NButton>
+    </NAlert>
+    <div class="scroll">
+      <table>
         <thead>
-          <tr class="border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--ink-muted)]">
-            <th class="whitespace-nowrap px-4 py-2.5">路由模式</th>
-            <th class="whitespace-nowrap px-3 py-2.5">路由算法</th>
-            <th class="whitespace-nowrap px-3 py-2.5">输入 / 输出</th>
-            <th v-if="showRunColumn" class="whitespace-nowrap px-3 py-2.5">轮次 / 版本</th>
+          <tr>
+            <th scope="col" class="path-column">访问路径</th>
             <th
-              v-for="col in sortableCols"
-              :key="col.key"
-              class="cursor-pointer select-none whitespace-nowrap px-3 py-2.5 text-right hover:text-[var(--ink-primary)]"
-              @click="toggleLocalSort(col.key)"
+              v-for="column in sortColumns"
+              :key="column.key"
+              scope="col"
+              :aria-sort="sort.key === column.key ? sort.direction : undefined"
             >
-              <span class="inline-flex items-center gap-1">
-                {{ col.label }}
-                <ArrowUp
-                  v-if="localSortBy === col.key && localSortOrder === 'asc'"
-                  class="h-3 w-3 text-[var(--accent-cobalt)]"
-                />
-                <ArrowDown
-                  v-else-if="localSortBy === col.key && localSortOrder === 'desc'"
-                  class="h-3 w-3 text-[var(--accent-cobalt)]"
-                />
-                <ArrowUpDown v-else class="h-3 w-3 opacity-35" />
+              <NButton
+                text
+                size="small"
+                class="sort-button"
+                :type="sort.key === column.key ? 'primary' : 'default'"
+                :aria-label="sortAction(column.key, column.label)"
+                @click="changeSort(column.key)"
+              >
+                <span class="column-heading">
+                  <span class="column-label">{{ column.label }}</span>
+                  <component :is="sortIcon(column.key)" :size="13" aria-hidden="true" />
+                </span>
+              </NButton>
+            </th>
+            <th
+              v-for="(metric, index) in metricHelp"
+              :key="metric.label"
+              scope="col"
+              :class="metric.columnClass"
+            >
+              <span class="column-heading">
+                <span class="column-label">{{ metric.label }}</span>
+                <NTooltip
+                  :show="activeMetricHelp === metric.label"
+                  :width="260"
+                  @update:show="showMetricHelp(metric.label, $event)"
+                >
+                  <template #trigger>
+                    <NButton
+                      text
+                      size="tiny"
+                      class="metric-help-button"
+                      :aria-label="metric.label + ' 说明'"
+                      :aria-describedby="activeMetricHelp === metric.label ? 'record-metric-help-' + index : undefined"
+                      @focus="showMetricHelp(metric.label, true)"
+                      @blur="showMetricHelp(metric.label, false)"
+                      @keydown.esc="showMetricHelp(metric.label, false)"
+                    >
+                      <template #icon><CircleAlert :size="13" aria-hidden="true" /></template>
+                    </NButton>
+                  </template>
+                  <span :id="'record-metric-help-' + index">{{ metric.description }}</span>
+                </NTooltip>
               </span>
             </th>
-            <th class="whitespace-nowrap px-3 py-2.5 text-right">CPU / 内存 / 带宽</th>
-            <th class="whitespace-nowrap px-4 py-2.5 text-right">操作</th>
+            <th scope="col" class="latency-column">E2E P90</th>
+            <th scope="col">成功率</th>
+            <th scope="col" class="result-column">结果</th>
+            <th scope="col">操作</th>
           </tr>
         </thead>
-
-        <tbody class="divide-y divide-[var(--border-hairline)]">
-          <tr v-if="pagedRecords.length === 0">
-            <td
-              :colspan="showRunColumn ? 11 : 10"
-              class="px-4 py-10 text-center text-xs text-[var(--ink-muted)]"
-            >
-              当前条件下无匹配的压测记录
+        <tbody>
+          <tr v-for="r in visible" :key="r.benchmark_id" @click="$emit('select', r)">
+            <td class="path-column">
+              <div class="path-cell">
+                <RouterLink :to="benchmarkRoute(r)" @click.stop>{{ pathLabel(r) }}</RouterLink>
+                <NTag v-if="ids.has(r.benchmark_id)" size="tiny" type="warning" :bordered="false">
+                  重点关注
+                </NTag>
+              </div>
             </td>
-          </tr>
-
-          <tr
-            v-for="row in pagedRecords"
-            :key="row.id"
-            :title="rowFailTooltip(row)"
-            class="cursor-pointer transition-colors hover:bg-[var(--bg-subtle)]"
-            :style="
-              row.slo_passed === false
-                ? {
-                    backgroundColor: 'var(--status-fail-soft)',
-                    boxShadow: 'inset 3px 0 0 var(--status-fail)',
-                  }
-                : undefined
-            "
-            @click="emit('select', row)"
-          >
-            <!-- 路由模式 -->
-            <td class="whitespace-nowrap px-4 py-2.5">
-              <span
-                class="inline-flex items-center rounded-[var(--r-sm)] px-2 py-0.5 text-[11px] font-semibold"
-                :style="{
-                  backgroundColor: getScenarioMetaByType(detectScenarioType(row.access_path, row.router_type)).bg,
-                  color: getScenarioMetaByType(detectScenarioType(row.access_path, row.router_type)).color,
-                }"
-              >
-                {{ getScenarioMetaByType(detectScenarioType(row.access_path, row.router_type)).label }}
+            <td class="font-mono-num metric-value">{{ r.token_ratio ?? '—' }}</td>
+            <td data-label="并发" class="font-mono-num metric-value">{{ r.concurrency }}</td>
+            <td data-label="QPS" class="performance-start font-mono-num metric-value">
+              {{ r.rps?.toFixed(2) ?? '—' }}
+            </td>
+            <td data-label="TTFT P90" class="font-mono-num metric-value">
+              {{ formatLatency(r.p90_ttft) }}
+            </td>
+            <td data-label="TTFT 损耗" class="font-mono-num metric-value">
+              {{ formatLatency(acgTtftLossMs(r)) }}
+            </td>
+            <td data-label="E2E P90" class="font-mono-num metric-value">
+              {{ formatLatency(r.p90_e2el) }}
+            </td>
+            <td
+              data-label="成功率"
+              class="success-column font-mono-num metric-value"
+              :class="{ breach: r.slo_success_passed === false }"
+            >
+              {{ formatPercent(r.success_rate, 2) }}
+            </td>
+            <td class="result-column">
+              <span class="result" :class="{ breach: r.slo_passed === false, pass: r.slo_passed }">
+                {{ status(r) }}
               </span>
             </td>
-
-            <!-- 路由算法 -->
-            <td class="whitespace-nowrap px-3 py-2.5 font-mono-num text-xs font-medium text-[var(--ink-primary)]">
-              {{
-                detectScenarioType(row.access_path, row.router_type) === 'direct'
-                  ? '—'
-                  : (row.router_algorithm ?? '默认')
-              }}
-            </td>
-
-            <!-- 输入 / 输出 -->
-            <td class="whitespace-nowrap px-3 py-2.5 font-mono-num text-xs font-semibold text-[var(--ink-primary)]">
-              {{ splitTokenRatio(row.token_ratio) }}
-            </td>
-
-            <td v-if="showRunColumn" class="whitespace-nowrap px-3 py-2.5">
-              <div class="font-mono-num text-[11px] font-semibold text-[var(--ink-primary)]">
-                {{ row.run_id }}
-              </div>
-              <div class="font-mono-num text-[10.5px] text-[var(--ink-muted)]">
-                {{ row.version ?? '-' }}
-              </div>
-            </td>
-
-            <!-- 并发 -->
-            <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num font-bold text-[var(--ink-primary)]">
-              C={{ row.concurrency }}
-            </td>
-
-            <!-- TTFT P90 -->
-            <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num">
-              <div class="font-semibold text-[var(--ink-primary)]">
-                {{ formatMsExact(row.p90_ttft) }}
-              </div>
-              <div class="text-[10.5px] text-[var(--ink-muted)]">
-                均值 {{ formatMs(row.mean_ttft) }}
-              </div>
-            </td>
-
-            <!-- E2E P90 -->
-            <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num text-[var(--ink-secondary)]">
-              <div class="font-medium text-[var(--ink-primary)]">
-                {{ formatMs(row.p90_e2el) }}
-              </div>
-              <div v-if="row.p99_p50_ratio !== null" class="text-[10.5px] text-[var(--ink-muted)]">
-                长尾 {{ row.p99_p50_ratio.toFixed(2) }}x
-              </div>
-            </td>
-
-            <!-- 过ACG P90 (过 / 回) -->
-            <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num">
-              <template v-if="row.p90_acg_overhead_ms !== null">
-                <div
-                  class="font-semibold"
-                  :style="{
-                    color:
-                      row.slo_acg_passed === false
-                        ? 'var(--status-fail)'
-                        : 'var(--ink-primary)',
-                  }"
-                >
-                  {{ formatMsExact(row.p90_acg_overhead_ms) }}
-                </div>
-                <div class="text-[10.5px] text-[var(--ink-muted)]">
-                  {{ formatUs(row.acg_lifecycle_us?.req_to_mock?.p90) }} /
-                  {{ formatUs(row.acg_lifecycle_us?.resp_to_perf?.p90) }}
-                </div>
-              </template>
-              <span v-else class="text-[11px] text-[var(--ink-muted)]">直连</span>
-            </td>
-
-            <!-- 成功率 -->
-            <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num">
-              <div
-                class="font-semibold"
-                :style="{
-                  color:
-                    row.slo_success_passed === false
-                      ? 'var(--status-fail)'
-                      : 'var(--status-pass)',
-                }"
-              >
-                {{ formatPercent(row.success_rate, 2) }}
-              </div>
-              <div class="text-[10.5px] text-[var(--ink-muted)]">
-                {{ row.counts.succeeded.toLocaleString() }}/{{ row.counts.total.toLocaleString() }}
-              </div>
-            </td>
-
-            <!-- CPU / 内存 / 带宽 -->
-            <td class="whitespace-nowrap px-3 py-2.5 text-right font-mono-num text-[11px] text-[var(--ink-secondary)]">
-              <div>
-                {{ row.resource_metrics.cpu_avg_pct !== null ? `${row.resource_metrics.cpu_avg_pct.toFixed(0)}%` : '—' }}
-                / {{ formatMemGb(row.resource_metrics.mem_peak_mb) }}
-              </div>
-              <div class="text-[10.5px] text-[var(--ink-muted)]">
-                {{ formatBandwidthGbps(row.resource_metrics.net_in_mbps) }}
-                <span v-if="row.error_count > 0" style="color: var(--status-fail)">
-                  · {{ row.error_count }} 错
-                </span>
-              </div>
-            </td>
-
-            <!-- 操作 -->
-            <td class="whitespace-nowrap px-4 py-2.5 text-right" @click.stop>
-              <div class="inline-flex items-center gap-1.5">
-                <a
-                  :href="`/runs/${encodeURIComponent(row.run_id)}/benchmarks/${encodeURIComponent(row.benchmark_id)}`"
-                  target="_blank"
-                  rel="noopener"
-                  title="新标签页打开该并发档位详情"
-                  class="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[var(--r-sm)] border border-[var(--border-hairline)] text-[var(--ink-muted)] transition-colors hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
-                >
-                  <ExternalLink class="h-3 w-3" />
-                </a>
+            <td class="action-cell">
+              <div class="actions">
                 <NButton
+                  class="mark-button"
                   size="tiny"
-                  secondary
-                  title="以该曲线为基准发起对比"
-                  @click="emit('compareSeries', row.series_key)"
+                  quaternary
+                  :type="ids.has(r.benchmark_id) ? 'default' : 'primary'"
+                  :aria-label="ids.has(r.benchmark_id) ? '取消重点关注' : '标记重点关注'"
+                  :loading="pending === r.benchmark_id"
+                  :disabled="!ready || syncError || pending !== null"
+                  @click.stop="toggle(r.benchmark_id)"
                 >
-                  <template #icon>
-                    <GitCompareArrows class="h-3 w-3" />
-                  </template>
+                  {{ ids.has(r.benchmark_id) ? '取消标记' : '标记' }}
+                </NButton>
+                <NButton
+                  class="compare-button"
+                  size="tiny"
+                  quaternary
+                  type="primary"
+                  aria-label="对比该场景"
+                  @click.stop="$emit('compareSeries', r.series_key)"
+                >
                   对比
                 </NButton>
               </div>
@@ -489,21 +359,338 @@ function rowFailTooltip(row: PerfRecord): string | undefined {
         </tbody>
       </table>
     </div>
-
-    <!-- Pagination Footer -->
-    <div
-      v-if="filteredAndSortedRecords.length > PAGE_SIZES[0]"
-      class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-2.5 text-xs"
-    >
-      <span class="font-mono-num text-[var(--ink-secondary)]">{{ pageRangeText }}</span>
+    <NEmpty v-if="!filtered.length" description="没有符合条件的数据" class="py-10">
+      <template #extra><NButton text type="primary" @click="showRecords()">清空筛选</NButton></template>
+    </NEmpty>
+    <footer>
+      <span>共 {{ filtered.length }} 条</span>
       <NPagination
         v-model:page="page"
         v-model:page-size="pageSize"
-        :item-count="filteredAndSortedRecords.length"
-        :page-sizes="PAGE_SIZES"
         size="small"
+        :page-sizes="pageSizes"
         show-size-picker
+        :item-count="filtered.length"
+        :page-slot="5"
       />
-    </div>
+    </footer>
   </section>
 </template>
+<style scoped>
+.records {
+  --table-inset: clamp(14px, 1.9cqi, 24px);
+  --cell-padding: clamp(6px, calc(2.5cqi - 14px), 16px);
+  overflow: hidden;
+}
+header,
+footer,
+.actions,
+.filters,
+.scenario-filters,
+.result-filters,
+.result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filters {
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+.scenario-filters,
+.result-filters {
+  gap: 10px;
+}
+.filters :deep(.n-base-selection-placeholder) {
+  color: var(--ink-secondary);
+}
+.only-focus {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.path-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+  padding-block: 6px;
+}
+.path-cell .n-tag {
+  flex: none;
+}
+.path-cell a {
+  white-space: normal;
+}
+
+header,
+footer {
+  padding: 14px var(--table-inset);
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  flex-wrap: wrap;
+  gap: 12px;
+}
+h2 {
+  font-weight: 650;
+  font-size: 15px;
+  color: var(--ink-primary);
+}
+.sort-button {
+  font-size: inherit;
+  font-weight: inherit;
+  min-height: 32px;
+}
+.records-heading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mobile-sort,
+.mobile-metric-help {
+  display: none;
+}
+.scroll {
+  overflow: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  white-space: nowrap;
+}
+tr {
+  border-top: 1px solid var(--border-hairline);
+}
+tbody tr {
+  cursor: pointer;
+}
+tbody tr:hover {
+  background: var(--bg-subtle);
+}
+th,
+td {
+  text-align: center;
+  padding: 0 var(--cell-padding);
+}
+th {
+  background: var(--bg-subtle);
+  height: 44px;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+.path-column {
+  padding-inline-start: var(--table-inset);
+  text-align: left;
+}
+th.path-column {
+  width: 17%;
+}
+.latency-column {
+  width: 11%;
+}
+.performance-start,
+.result-column {
+  border-inline-start: 1px solid var(--border-hairline);
+}
+td {
+  height: 50px;
+  font-size: 13px;
+}
+.metric-value {
+  font-size: 12px;
+}
+.column-heading {
+  display: inline-grid;
+  grid-template-columns: 13px auto 13px;
+  align-items: center;
+  gap: 3px;
+}
+.column-heading::before {
+  content: '';
+}
+.metric-help-button {
+  width: 13px;
+  cursor: default;
+  color: var(--ink-secondary);
+}
+.metric-help-list dt {
+  font-weight: 650;
+}
+.metric-help-list dd + dt {
+  margin-top: 8px;
+}
+.metric-help-list dd {
+  color: var(--ink-secondary);
+}
+a:hover,
+tr:hover a {
+  color: var(--accent-cobalt);
+}
+.actions {
+  color: var(--ink-muted);
+  justify-content: center;
+  gap: 6px;
+}
+.mark-button {
+  min-width: 56px;
+}
+.mark-button,
+.compare-button {
+  min-height: 28px;
+}
+.breach {
+  color: var(--accent-amber);
+  font-weight: 550;
+}
+.pass {
+  color: var(--status-pass);
+}
+.result {
+  justify-content: center;
+  font-size: 12px;
+  gap: 6px;
+}
+.result:before {
+  content: '';
+  flex: none;
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+}
+footer {
+  border-top: 1px solid var(--border-hairline);
+}
+@container report (810px < width <= 920px) {
+  .records {
+    --cell-padding: 5px;
+  }
+  .column-heading {
+    gap: 2px;
+  }
+  th.path-column,
+  .latency-column {
+    width: auto;
+  }
+  .actions {
+    gap: 2px;
+  }
+}
+@container report (max-width:810px) {
+  .records {
+    --table-inset: 14px;
+  }
+  table,
+  tbody {
+    display: block;
+  }
+  thead {
+    display: none;
+  }
+  .mobile-sort {
+    display: inline-flex;
+    gap: 4px;
+  }
+  .mobile-metric-help {
+    display: inline-flex;
+    width: 20px;
+    height: 28px;
+    color: var(--ink-secondary);
+  }
+  .mobile-sort .n-button {
+    padding-inline: 7px;
+  }
+  .filters {
+    width: 100%;
+  }
+  tbody tr {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 12px 6px;
+    padding: 14px var(--table-inset) 8px;
+    align-items: center;
+  }
+  tbody tr td:nth-child(n) {
+    display: block;
+    padding: 0;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+  td:first-child {
+    grid-column: 1 / 7;
+    grid-row: 1;
+    font-weight: 600;
+  }
+  tbody tr td:nth-child(2) {
+    grid-column: 7 / 10;
+    grid-row: 1;
+    justify-self: center;
+  }
+  .result-column {
+    grid-column: 10 / -1;
+    grid-row: 1;
+  }
+  .performance-start,
+  .result-column {
+    border-inline-start: 0;
+  }
+  tbody tr td.action-cell {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--border-hairline);
+    padding-top: 6px;
+  }
+  .actions {
+    justify-content: flex-end;
+  }
+  tbody tr td[data-label] {
+    grid-column: span 4;
+  }
+  tbody tr td.success-column {
+    grid-column: 9 / -1;
+    grid-row: 2;
+  }
+  td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--ink-muted);
+    font: 11px/1.4 var(--font-body);
+    margin-bottom: 3px;
+  }
+  .path-cell {
+    gap: 3px;
+    padding: 0;
+  }
+}
+@container report (max-width:620px) {
+  .scenario-filters,
+  .result-filters {
+    width: 100%;
+  }
+  .scenario-filters .n-select {
+    flex: 1;
+    min-width: 0;
+  }
+  .result-filters {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+}
+@container report (max-width:330px) {
+  .records {
+    --table-inset: 12px;
+  }
+  .records > header {
+    column-gap: 6px;
+  }
+  .mobile-sort .n-button {
+    padding-inline: 5px;
+  }
+  tbody tr td[data-label],
+  .result {
+    font-size: 11px;
+  }
+}
+</style>

@@ -24,6 +24,16 @@ TEST_MODE_ORDER: tuple[str, ...] = (
     "mixed_workload",
 )
 
+TEST_MODE_LABELS = {
+    "step_steady": "爬坡稳态",
+    "open_loop_rps": "开放到达率",
+    "soak": "长稳耐力",
+    "spike": "突发脉冲",
+    "mixed_workload": "长短混合负载",
+    "chaos": "异常混沌",
+    "binary_search": "二分寻优",
+}
+
 # Projection that omits time_buckets / by_node for fast list & matrix queries
 SUMMARY_PROJECTION: dict[str, int] = {
     "time_buckets": 0,
@@ -102,17 +112,25 @@ class PerfRepository:
                 started_flt["$lte"] = started_to
             flt["started_at"] = started_flt
         if q and q.strip():
-            pattern = re.escape(q.strip())
-            regex = {"$regex": pattern, "$options": "i"}
-            flt["$or"] = [
-                {"run_id": regex},
-                {"build_info.version": regex},
-                {"build_info.build_time": regex},
-                {"build_info.git_branch": regex},
-                {"build_info.git_commit_id": regex},
-                {"env.hw_info_id": regex},
-                {"slo.tier": regex},
-            ]
+            fields = (
+                "run_id", "build_info.version", "build_info.build_time",
+                "build_info.git_branch", "build_info.git_commit_id", "env.hw_info_id",
+                "slo.tier", "test_mode", "deploy_mode",
+            )
+            terms = []
+            for word in q.split():
+                regex = {"$regex": re.escape(word), "$options": "i"}
+                matches: list[dict[str, Any]] = [{field: regex} for field in fields]
+                modes = [key for key, label in TEST_MODE_LABELS.items() if word in label]
+                if modes:
+                    matches.append({"test_mode": {"$in": modes}})
+                for key, label in (("single", "单节点 单机"), ("cluster", "3节点集群 三节点集群")):
+                    if word in label:
+                        matches.append({"deploy_mode": key})
+                if word in "官方基线" or word in "候选轮次":
+                    matches.append({"is_baseline": word in "官方基线"})
+                terms.append({"$or": matches})
+            flt["$and"] = terms
 
         coll = self._db[RUNS_COLLECTION]
         total = int(await coll.count_documents(flt))
@@ -274,6 +292,12 @@ class PerfRepository:
         }
         cursor = self._db[BENCHMARKS_COLLECTION].find({"run_id": {"$in": run_ids}}, projection)
         return await cursor.to_list()
+
+    async def has_benchmark(self, run_id: str, benchmark_id: str) -> bool:
+        doc = await self._db[BENCHMARKS_COLLECTION].find_one(
+            {"run_id": run_id, "benchmark_id": benchmark_id}, {"_id": 1}
+        )
+        return doc is not None
 
     async def find_run_by_id(self, run_id: str) -> dict[str, Any] | None:
         return await self._db[RUNS_COLLECTION].find_one({"run_id": run_id})

@@ -56,8 +56,7 @@ export const analyticsModule: PlatformModule = {
       component: () => import('@/modules/analytics/features/runs/RunDetailView.vue'),
       meta: {
         moduleId: 'analytics',
-        title: '轮次详情',
-        subtitle: '单轮压测 SLO 概览、全量明细与趋势分析',
+        title: '压测报告',
       },
     },
     {

@@ -161,7 +161,7 @@ def test_normalize_record_evaluates_run_slo_and_counts() -> None:
     assert passing.acg_lifecycle_us is not None
     assert passing.acg_lifecycle_us.req_to_mock is not None
 
-    # 1K:1K uses by_input override p90_acg_overhead_ms=100 (sample acg overhead is 308ms > 100ms)
+    # Historical per-input limits are ignored. Only the success rate fails here.
     failing_1k = normalize_record(
         _sample_bm(
             run_id=run["run_id"],
@@ -176,8 +176,8 @@ def test_normalize_record_evaluates_run_slo_and_counts() -> None:
         ),
         run,
     )
-    assert failing_1k.slo is not None and failing_1k.slo.p90_acg_overhead_ms == 100
-    assert failing_1k.slo_acg_passed is False
+    assert failing_1k.slo == passing.slo
+    assert failing_1k.slo_acg_passed is True
     assert failing_1k.slo_success_passed is False
     assert failing_1k.slo_passed is False
     assert failing_1k.error_count == 4

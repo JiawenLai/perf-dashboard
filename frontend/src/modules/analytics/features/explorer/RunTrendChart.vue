@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import { NRadioButton, NRadioGroup } from 'naive-ui'
+import { NRadioButton, NRadioGroup, NSelect } from 'naive-ui'
 import type { ECElementEvent, EChartsCoreOption } from 'echarts/core'
 import EChartCanvas from '@/shared/charts/EChartCanvas.vue'
 import type { PerfRecord, PerfSeries } from '@/modules/analytics/types/analytics'
@@ -515,11 +515,13 @@ const chartOption = computed<EChartsCoreOption>(() => {
         </p>
       </div>
 
-      <NRadioGroup v-model:value="activeMetric" size="small" name="trend-metric">
-        <NRadioButton v-for="tab in metricTabs" :key="tab.key" :value="tab.key">
-          {{ tab.label }}
-        </NRadioButton>
-      </NRadioGroup>
+      <NSelect
+        v-model:value="activeMetric"
+        :options="metricTabs.map(({key,label}) => ({value:key,label}))"
+        aria-label="分析指标"
+        size="small"
+        style="width: 186px"
+      />
     </div>
 
     <!-- Sub-toolbar: Concurrency picker for prompt_decay, OR Token ratio slice -->
@@ -527,7 +529,7 @@ const chartOption = computed<EChartsCoreOption>(() => {
       v-if="activeMetric === 'prompt_decay' && availableConcurrencies.length > 0"
       class="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-2 text-xs"
     >
-      <span class="text-[11px] font-medium text-[var(--ink-muted)]">固定并发档位：</span>
+      <span class="text-[11px] font-medium text-[var(--ink-muted)]">并发档位</span>
       <NRadioGroup v-model:value="selectedDecayConc" size="small" name="trend-decay-conc">
         <NRadioButton
           v-for="c in availableConcurrencies"
@@ -541,10 +543,10 @@ const chartOption = computed<EChartsCoreOption>(() => {
     </div>
 
     <div
-      v-else-if="availableTokenRatios.length > 1"
+      v-else-if="activeMetric !== 'prompt_decay' && availableTokenRatios.length > 1"
       class="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-2 text-xs"
     >
-      <span class="text-[11px] font-medium text-[var(--ink-muted)]">输入:输出切片：</span>
+      <span class="text-[11px] font-medium text-[var(--ink-muted)]">输入 / 输出</span>
       <NRadioGroup v-model:value="selectedRatioFilter" size="small" name="trend-ratio-slice">
         <NRadioButton
           v-for="ratio in availableTokenRatios"

@@ -2,9 +2,7 @@
 
 import importlib.util
 import json
-import os
 import shutil
-import socket
 import subprocess
 import sys
 from argparse import Namespace
@@ -12,7 +10,6 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from pymongo import MongoClient
 
 script = Path(__file__).resolve().parents[2] / "deploy" / "import_real_runs.py"
 spec = importlib.util.spec_from_file_location("import_real_runs", script)
@@ -103,27 +100,6 @@ def test_preflight_rejects_invalid_package(tmp_path):
     (out / "perf_benchmarks.jsonl").write_text(json.dumps(next(iter(points.values())), default=str))
     with pytest.raises(ValueError, match="非法轨迹路径"):
         loader._load_package(out)
-
-
-@pytest.fixture
-def mongo(tmp_path):
-    executable = os.getenv("TEST_MONGOD") or shutil.which("mongod")
-    if not executable:
-        pytest.skip("Set TEST_MONGOD to run the isolated MongoDB integration test")
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    dbpath = tmp_path / "db"
-    dbpath.mkdir()
-    with subprocess.Popen([
-        executable, "--dbpath", str(dbpath), "--port", str(port), "--bind_ip", "127.0.0.1",
-        "--nounixsocket", "--logpath", str(tmp_path / "mongod.log"),
-    ]) as process, MongoClient("127.0.0.1", port, serverSelectionTimeoutMS=10000) as client:
-        try:
-            assert client.admin.command("serverStatus")["pid"] == process.pid
-            yield client.import_test
-        finally:
-            process.terminate()
 
 
 def test_incremental_restore_and_replay(tmp_path, mongo):

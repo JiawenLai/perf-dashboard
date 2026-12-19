@@ -33,7 +33,7 @@
 - `analytics` 模块约定：
   - 页面组织：
     - `features/runs/RunsListView.vue`（`/`）：单表分页浏览 `perf_runs`（7 核心列）、Grafana 风格时间选择器、跨页勾选对比与基线标注。
-    - `features/runs/RunDetailView.vue`（`/runs/:runId`）：精简顶栏（`VerdictBanner.vue`，复用 `BuildInfoPopover.vue` 版本悬浮一键复制 5 项产品构建 JSON）+ 3 个核心 Tab（`概览` `RunOverviewTable.vue`、`全量明细` `RecordsTable.vue`、`趋势分析` `RunTrendChart.vue`），点击任意工况点跳转独立并发档位详情页。
+    - `features/runs/RunDetailView.vue`（`/runs/:runId`）：单页压测报告。顶栏支持复制轮次 ID 和管理基线，`RunOverviewTable.vue` 展示达标率矩阵与并发趋势，`RecordsTable.vue` 支持筛选、排序、分页及档位下钻，更多指标在抽屉中打开。
     - `features/runs/BenchmarkDetailView.vue`（`/runs/:runId/benchmarks/:benchmarkId`）：可分享独立详情页，支持 `?tab=overview|timeline|traces&node=...&trace=...` URL 双向同步、同场景并发快切（`C=100|200|400|600`）与 `router_config` 算法去重展示。
     - `features/baselines/BaselineView.vue`（`/baselines`）：仅聚焦已标注的官方基线版本（`baseline_only=true`），采用双 Tab（`版本档案` 紧凑三列矩阵 + `跨版本演进` 联动筛选图表与明细，支持 `SLO 最高并发` 及过 ACG / TTFT / E2E / 成功率演进，点击行直达并发档位详情页，并支持 `?tab=archive|evolution` 直链）。
     - `features/compare/CompareView.vue`（`/compare`）：以「基准 A vs 目标 B」两轮对比为主线（按需仅拉两轮工况点，支持 `?a=&b=&tab=&scenario=` 可分享直链、部署形态/SLO 阈值差异提醒），双 Tab 呈现「结论总览」（多指标独立 ±5% / ±0.1pp 阈值着色与按指标汇总）与「逐档明细」（双线叠加曲线 + 逐并发表 + A/B 独立并发档位详情直链）。

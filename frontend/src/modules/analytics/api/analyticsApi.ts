@@ -193,3 +193,20 @@ export function runBaselineCompare(
     signal,
   })
 }
+
+interface RunFocus {
+  benchmark_ids: string[]
+}
+
+export function fetchRunFocus(runId: string, signal: AbortSignal) {
+  return requestScoped<RunFocus>('/focus/runs/' + encodeURIComponent(runId), { signal })
+}
+
+export function setBenchmarkFocus(runId: string, benchmarkId: string, focused: boolean, signal: AbortSignal) {
+  return requestScoped<RunFocus>('/focus/runs/' + encodeURIComponent(runId), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ benchmark_id: benchmarkId, focused }),
+    signal,
+  })
+}
